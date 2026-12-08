@@ -1,0 +1,196 @@
+/* Battle Royale F105 Neon Tokens & Aggressive Arena Look */
+
+:root {
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --fs-small: 11px;
+  --fs-base: var(--vscode-font-size, 13px);
+  --fs-title: 13px;
+  --text: var(--vscode-foreground, #d4d4d4);
+  --text-muted: var(--vscode-descriptionForeground, #999999);
+  --line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+  --surface: var(--vscode-editorWidget-background, #1a1a24);
+  --focus: var(--vscode-focusBorder, #007fd4);
+  --radius: 4px;
+}
+
+body {
+  --claude-neon: #ff6a00;
+  --codex-neon: #00b3ff;
+  --grok-neon: #39ff14;
+  --antigravity-neon: #ff2bd6;
+  --gemini-neon: #4da6ff;
+  --custom-neon: #f5d300;
+  --danger-neon: #ff3b5c;
+  --battle-font: Impact, Haettenschweiler, "Arial Narrow Bold", "DejaVu Sans Condensed", sans-serif;
+}
+
+body.vscode-light {
+  --claude-neon: #b34700;
+  --codex-neon: #0069a8;
+  --grok-neon: #1f7a00;
+  --antigravity-neon: #b0008f;
+  --gemini-neon: #0055b3;
+  --custom-neon: #947800;
+  --danger-neon: #b80028;
+}
+
+button.battle-armed {
+  font-size: 1.45em;
+  font-weight: 700;
+}
+
+.battle-note {
+  color: var(--vscode-errorForeground, #ff5555);
+  margin: var(--s1) 0;
+  font-weight: 600;
+}
+
+.battle-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--s2);
+  box-sizing: border-box;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.battle-overlay[hidden] {
+  display: none;
+}
+
+.battle-dialog {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 500px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--s4);
+  border-radius: var(--radius);
+  background: #0b0b14;
+  color: #ff6a00;
+  border: 3px solid #ff6a00;
+  box-shadow: 0 0 18px rgba(255, 106, 0, 0.6), 0 0 32px rgba(0, 179, 255, 0.35);
+}
+
+.battle-dialog p {
+  margin: 0 0 var(--s2);
+}
+
+.battle-water {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.battle-head,
+button.battle-button,
+.battle-dialog,
+.arena-title {
+  font-family: var(--battle-font);
+  text-transform: uppercase;
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+
+.vs .card[data-battle] {
+  --neon: var(--claude-neon);
+  --glow: 0 0 8px color-mix(in srgb, var(--neon) 45%, transparent);
+  padding: 10px 12px;
+  border: 1px solid var(--neon);
+  border-top-width: 4px;
+  border-radius: 6px;
+  box-shadow: var(--glow);
+  background: var(--vscode-editor-background, #12121a);
+}
+
+.vs .card[data-battle][data-provider="codex"] { --neon: var(--codex-neon); }
+.vs .card[data-battle][data-provider="grok"] { --neon: var(--grok-neon); }
+.vs .card[data-battle][data-provider="antigravity"] { --neon: var(--antigravity-neon); }
+.vs .card[data-battle][data-provider="gemini"] { --neon: var(--gemini-neon); }
+.vs .card[data-battle][data-provider="custom"] { --neon: var(--custom-neon); }
+.vs .card[data-battle][data-status="disqualified"] {
+  --neon: var(--danger-neon);
+  opacity: 0.85;
+}
+
+.battle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px var(--s2);
+  color: var(--neon);
+}
+
+.battle-provider {
+  font-size: 1.08em;
+}
+
+.battle-tag {
+  font-size: var(--fs-small);
+  line-height: 14px;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+
+button.battle-button {
+  color: #ff6a00;
+  border: 2px solid transparent;
+  border-radius: 3px;
+  background: linear-gradient(#0b0b14, #0b0b14) padding-box, linear-gradient(90deg, #ff6a00, #00b3ff) border-box;
+  text-shadow: 0 0 6px rgba(0, 179, 255, 0.8);
+  box-shadow: 0 0 6px rgba(255, 106, 0, 0.45), 0 0 6px rgba(0, 179, 255, 0.45);
+}
+
+button.battle-button:hover {
+  box-shadow: 0 0 12px rgba(255, 106, 0, 0.8), 0 0 12px rgba(0, 179, 255, 0.8);
+}
+
+.battle-dialog #battle-text {
+  font-size: 1.25em;
+  line-height: 1.25;
+}
+
+.battle-dialog .muted,
+.battle-dialog .battle-water {
+  color: #00b3ff;
+  font-size: 1.05em;
+}
+
+.battle-dialog button {
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  font-size: 1.05em;
+  padding: 4px var(--s3);
+  border-radius: 3px;
+}
+
+.battle-dialog button.danger {
+  color: #0b0b14;
+  background: #ff6a00;
+  border-color: #ff6a00;
+}
+
+.battle-dialog button:not(.danger) {
+  color: #00b3ff;
+  background: transparent;
+  border: 2px solid #00b3ff;
+}
+
+body.vscode-high-contrast,
+body.vscode-high-contrast-light {
+  --claude-neon: var(--vscode-contrastBorder);
+  --codex-neon: var(--vscode-contrastBorder);
+  --grok-neon: var(--vscode-contrastBorder);
+  --antigravity-neon: var(--vscode-contrastBorder);
+  --gemini-neon: var(--vscode-contrastBorder);
+  --custom-neon: var(--vscode-contrastBorder);
+}

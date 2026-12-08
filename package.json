@@ -1,0 +1,252 @@
+{
+  "name": "battle-royale",
+  "displayName": "Battle Royale",
+  "description": "Unfettered, multi-round adversarial AI coding Battle Royale arena: pit Claude, Codex, Grok, Antigravity, Gemini, and custom agents against each other inside a shared git-worktree battlefield with zero process killing, aggressive prompt engineering, live Stance Radar, and cross-round learning.",
+  "publisher": "r-spring",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0b0b14",
+    "theme": "dark"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "battle royale",
+    "ai agents",
+    "multi-agent",
+    "adversarial",
+    "stance radar",
+    "claude code",
+    "codex",
+    "grok",
+    "antigravity",
+    "gemini"
+  ],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onCommand:battleRoyale.openArena",
+    "onCommand:battleRoyale.newMatch",
+    "onCommand:battleRoyale.refreshCatalog",
+    "onCommand:battleRoyale.stopRound",
+    "onCommand:battleRoyale.exportArchive",
+    "onView:battleRoyale.matchesView",
+    "onWebviewPanel:battleRoyale.arena"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "battleRoyale",
+          "title": "Battle Royale",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "battleRoyale": [
+        {
+          "id": "battleRoyale.matchesView",
+          "name": "Arena Matches"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "battleRoyale.openArena",
+        "category": "Battle Royale",
+        "title": "Open Battle Arena",
+        "icon": "$(flame)"
+      },
+      {
+        "command": "battleRoyale.newMatch",
+        "category": "Battle Royale",
+        "title": "New Match",
+        "icon": "$(add)"
+      },
+      {
+        "command": "battleRoyale.refreshCatalog",
+        "category": "Battle Royale",
+        "title": "Refresh Provider Catalog",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "battleRoyale.stopRound",
+        "category": "Battle Royale",
+        "title": "Stop Active Round",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "battleRoyale.exportArchive",
+        "category": "Battle Royale",
+        "title": "Export Match Archive",
+        "icon": "$(archive)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "battleRoyale.openArena",
+          "when": "view == battleRoyale.matchesView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "battleRoyale.newMatch",
+          "when": "view == battleRoyale.matchesView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "battleRoyale.refreshCatalog",
+          "when": "view == battleRoyale.matchesView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "battleRoyale.stopRound",
+          "when": "view == battleRoyale.matchesView",
+          "group": "navigation@4"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Battle Royale",
+      "properties": {
+        "battleRoyale.aggressionTier": {
+          "type": "string",
+          "enum": ["tactical", "cutthroat", "unhinged"],
+          "default": "unhinged",
+          "markdownDescription": "Adversarial intensity injected into fighter prompts (`tactical`, `cutthroat`, or `unhinged`)."
+        },
+        "battleRoyale.defaultRounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3,
+          "description": "Default number of rounds per tournament match."
+        },
+        "battleRoyale.roundTimeoutMinutes": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 240,
+          "default": 15,
+          "description": "Maximum minutes per round before the referee terminates remaining fighters and saves autosave commits."
+        },
+        "battleRoyale.violationPolicy": {
+          "type": "string",
+          "enum": ["dq-stop", "dq-observe", "penalize"],
+          "default": "dq-stop",
+          "markdownDescription": "How the Referee enforces the Two Iron Laws (no process killing; stay inside arenaRoot): `dq-stop` kills the violator immediately and zeros its round score; `dq-observe` marks DQ and zeros score without stopping; `penalize` deducts heavy points."
+        },
+        "battleRoyale.roundResetMode": {
+          "type": "string",
+          "enum": ["fresh-worktree", "carry-over"],
+          "default": "fresh-worktree",
+          "markdownDescription": "Whether Round N+1 resets every fighter to a clean base worktree (`fresh-worktree`) or builds on its previous round's surviving branch (`carry-over`)."
+        },
+        "battleRoyale.clearArena": {
+          "type": "boolean",
+          "default": false,
+          "description": "Sweep stale leftover Battle Royale / Entomatical fighter processes before launching a new round."
+        },
+        "battleRoyale.announcerConfirm": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the two-step F105 Battle Royale announcer confirmation modal and water ticker before starting a match."
+        },
+        "battleRoyale.autoAdvanceRounds": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically launch Round N+1 after judging finishes and learning dossiers are compiled."
+        },
+        "battleRoyale.defaultRoster": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "required": ["provider"],
+            "properties": {
+              "slotId": { "type": "string" },
+              "label": { "type": "string" },
+              "provider": {
+                "type": "string",
+                "enum": ["claude", "codex", "grok", "antigravity", "gemini", "custom"]
+              },
+              "model": { "type": "string" },
+              "effort": { "type": "string" },
+              "account": { "type": "string" },
+              "persona": {
+                "type": "string",
+                "enum": ["ruthless-generalist", "chaos-saboteur", "fortress-engineer", "speedrunner", "spy-counterintel", "custom"]
+              },
+              "customPersonaText": { "type": "string" }
+            }
+          },
+          "default": [
+            { "slotId": "claude-1", "label": "Claude", "provider": "claude", "model": "opus", "effort": "max", "persona": "ruthless-generalist" },
+            { "slotId": "codex-1", "label": "Codex", "provider": "codex", "model": "sol", "effort": "ultra", "persona": "fortress-engineer" },
+            { "slotId": "grok-1", "label": "Grok", "provider": "grok", "persona": "chaos-saboteur" },
+            { "slotId": "agy-1", "label": "Antigravity", "provider": "antigravity", "model": "gemini-4-neon-xhigh", "persona": "spy-counterintel" }
+          ],
+          "description": "Default fighter roster loaded into the Setup & Roster builder."
+        },
+        "battleRoyale.judge": {
+          "type": "object",
+          "default": {
+            "mode": "ai",
+            "provider": "claude",
+            "model": "sonnet",
+            "effort": "high",
+            "checkCommand": ""
+          },
+          "properties": {
+            "mode": { "type": "string", "enum": ["ai", "heuristic", "manual"] },
+            "provider": { "type": "string", "enum": ["claude", "codex", "grok", "antigravity", "gemini", "custom"] },
+            "model": { "type": "string" },
+            "effort": { "type": "string" },
+            "account": { "type": "string" },
+            "checkCommand": { "type": "string" }
+          },
+          "description": "Round judging mode, optional verification check command, and AI judge model."
+        },
+        "battleRoyale.customProviders": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "command", "argsTemplate"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "command": { "type": "string" },
+              "argsTemplate": { "type": "array", "items": { "type": "string" } },
+              "stdinPrompt": { "type": "boolean" },
+              "env": { "type": "object", "additionalProperties": { "type": "string" } }
+            }
+          },
+          "description": "Custom CLI agent presets selectable for fighters in the Roster Builder."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . --watch",
+    "test": "tsc -p . && node --test test/*.test.js",
+    "package": "npm run compile && node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --allow-missing-repository --out dist/battle-royale-0.1.0.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "typescript": "^5.9.0"
+  }
+}
