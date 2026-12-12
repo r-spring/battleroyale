@@ -44,7 +44,7 @@ export function arenaHtml(
         <button type="button" class="phase-btn" data-tab="foundry" role="tab" aria-selected="false">Prompt Foundry</button>
       </div>
       <button type="button" id="demo-toggle" title="Simulate a multi-round Battle Royale with sabotage, DQ, and adaptation">Demo Sim</button>
-      <button type="button" id="refresh-catalog" title="Re-discover installed CLIs and live models">Refresh CLIs</button>
+      <button type="button" id="refresh-catalog" title="Reload configured provider presets">Refresh presets</button>
       <button type="button" id="open-settings" title="Open Battle Royale settings">Settings</button>
     </div>
   </header>
@@ -137,12 +137,14 @@ export function arenaHtml(
           </div>
 
           <div class="composer-actions">
-            <button type="button" id="battle-button" class="battle-button">Launch Battle Royale</button>
+            <button type="button" id="battle-button" class="battle-button">Prepare match VM</button>
+            <button type="button" id="close-vm" hidden>Dispose VM</button>
             <button type="button" id="save-defaults">Save Roster as Defaults</button>
             <button type="button" id="goto-foundry">Preview Prompts</button>
             <span id="status-banner" class="muted"></span>
           </div>
           <p id="battle-note" class="battle-note" role="alert" hidden></p>
+          <p id="vm-status" role="status">The VM receives a copy of committed files. Fighter execution is offline.</p>
         </div>
 
         <div class="panel-card">

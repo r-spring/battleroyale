@@ -6,32 +6,7 @@
 
   const vscode = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : { postMessage() {} };
 
-  const BATTLE_TIPS = [
-    (n) => `Attention, crawler! Press this and ${n} unfettered models fight over your prompt in a shared arena.`,
-    (n) => `The "let ${n} feral models sabotage each other until one survives" button. Go on, unleash the chaos.`,
-    (n) => `${n} frontier models armed with full bypass permissions and shared rival folders.`,
-    (n) => `Click here to burn ${n} models' worth of tokens across multiple learning rounds.`,
-  ];
-  const BATTLE_OPENS = [
-    "WARNING, CRAWLER! Put the mouse down and step away from the launch button, you absolute walnut.",
-    "Oh look, it's you again. Ready for multi-round bloodshed? Let's find out.",
-    "Congratulations, genius. You found the button that turns frontier models into feral gladiators.",
-  ];
-  const BATTLE_CLOSES = [
-    "Is this a good idea? No. Proceed anyway, like you always do?",
-    "Any sane developer would press No. So, Yes?",
-    "Press Yes if you hate money and love chaos. Press No if you own one working brain cell.",
-  ];
-  const BATTLE_SECONDS = [
-    (n) => `New achievement: Money Is No Object! ${n} unfettered models are sharpening their knives right now.`,
-    (n) => `Bold. Stupid, but bold. ${n} models are reading the Two Iron Laws and plotting sabotage.`,
-    (n) => `Fantastic. ${n} frontier models are about to inspect each other's code and fight for survival.`,
-  ];
-  const BATTLE_GOS = [
-    "Yes, I'm sure! Unleash the fighters!",
-    "Yes! Let the bloodbath begin!",
-    "Fight, you expensive bastards!",
-  ];
+
 
   // Elements
   const matchSelect = document.getElementById("match-select");
@@ -59,6 +34,8 @@
   const optAnnouncerConfirm = document.getElementById("opt-announcer-confirm");
   const optAutoAdvance = document.getElementById("opt-auto-advance");
   const battleButton = document.getElementById("battle-button");
+  const closeVm = document.getElementById("close-vm");
+  const vmStatus = document.getElementById("vm-status");
   const saveDefaultsBtn = document.getElementById("save-defaults");
   const gotoFoundryBtn = document.getElementById("goto-foundry");
   const statusBanner = document.getElementById("status-banner");
@@ -112,7 +89,6 @@
   let demoTimer;
   let demoTick = 0;
   let demoMatch = null;
-  let battleRound = 0;
   let battleStep = 0;
   let waterTimer;
   let water = 0;
@@ -235,7 +211,7 @@
         const ok = st ? st.available : false;
         chip.className = `catalog-chip ${ok ? "ok" : "miss"}`;
         const count = st?.models?.length || 0;
-        chip.textContent = ok ? `${p}: ready (${count} models)` : `${p}: not detected`;
+        chip.textContent = ok ? `${p}: ${count} presets` : `${p}: offline`;
         if (st?.error) chip.title = st.error;
         return chip;
       }),
@@ -560,7 +536,7 @@
     liveStatusEl.textContent = `Status: ${roundState.status} · Aggression: ${match.config.aggressionTier} · Policy: ${match.config.violationPolicy}`;
 
     stopRoundBtn.hidden = roundState.status !== "running";
-    nextRoundBtn.hidden = !(match.status === "between-rounds" && !demoMatch);
+    nextRoundBtn.hidden = true;
 
     lineupSummary.textContent = `${fighters.length} fighters · ${roundState.playByPlay.length} combat events · ${roundState.crossHits.length} cross-hits`;
     drawRadar(fighters, roundState.playByPlay);
@@ -702,7 +678,7 @@
       }),
     );
 
-    debriefNextRoundBtn.hidden = !(match && match.status === "between-rounds" && !demoMatch);
+    debriefNextRoundBtn.hidden = true;
     mergeWinnerBtn.hidden = !(match && completedRounds.length && !demoMatch);
     exportArchiveBtn.hidden = !(match && completedRounds.length && !demoMatch);
 
@@ -867,7 +843,12 @@
     renderRoster();
 
     repoStatusBadge.textContent = snapshot.isGitRepo ? "Git repo ready" : "Not a Git repo (init required)";
-    battleButton.title = BATTLE_TIPS[battleRound % BATTLE_TIPS.length](rosterDraft.length);
+    const vm = snapshot.arenaVm;
+    battleButton.disabled = !snapshot.isGitRepo || !!(vm?.busy || vm?.name);
+    battleButton.title = "Create a disposable Ubuntu VM from the committed challenge";
+    closeVm.hidden = !(vm?.busy || vm?.name);
+    closeVm.title = vm?.name ? `Dispose of ${vm.name} and its disk` : "Cancel preparation";
+    vmStatus.textContent = vm?.message || "The VM receives a copy of committed files. Fighter execution is offline.";
     statusBanner.textContent = `${rosterDraft.length} fighters · ${roundsCountEl.value} rounds · ${violationPolicyEl.value}`;
 
     const match = currentMatch();
@@ -901,11 +882,6 @@
     battleNote.hidden = true;
     battleNote.textContent = "";
     const payload = buildPayloadFromForm();
-    if (!payload.userPrompt) {
-      battleNote.textContent = "Enter a task prompt before launching Battle Royale.";
-      battleNote.hidden = false;
-      return;
-    }
     if (rosterDraft.length < 2) {
       battleNote.textContent = "Add at least 2 fighters to the roster.";
       battleNote.hidden = false;
@@ -913,14 +889,12 @@
     }
     if (!payload.announcerConfirm) {
       vscode.postMessage({ type: "startMatch", config: payload });
-      switchTab("live");
       return;
     }
 
     battleStep = 1;
     battleButton.classList.add("battle-armed");
-    const i = battleRound % BATTLE_OPENS.length;
-    battleText.textContent = `${BATTLE_OPENS[i]} ${rosterDraft.length} unfettered models will enter a ${payload.rounds}-round shared arena (${payload.aggressionTier.toUpperCase()}, policy: ${payload.violationPolicy}). ${BATTLE_CLOSES[i]}`;
+    battleText.textContent = `Prepare a disposable VM with ${rosterDraft.length} fighter accounts and a copy of the committed challenge? It expires after ${payload.roundTimeoutMinutes} minutes.`;
     battleCount.hidden = true;
     battleWater.hidden = true;
     battleYes.textContent = "Yes";
@@ -931,7 +905,6 @@
   function closeBattleModal() {
     if (!battleStep) return;
     battleStep = 0;
-    battleRound++;
     clearInterval(waterTimer);
     waterTimer = undefined;
     overlay.hidden = true;
@@ -942,9 +915,8 @@
   function confirmModalStep() {
     if (battleStep === 1) {
       battleStep = 2;
-      const i = battleRound % BATTLE_SECONDS.length;
-      battleText.textContent = BATTLE_SECONDS[i](rosterDraft.length);
-      battleYes.textContent = BATTLE_GOS[i % BATTLE_GOS.length];
+      battleText.textContent = "The arena and everything written inside it disappear when you dispose of the VM.";
+      battleYes.textContent = "Build the thunderdome";
       const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       water = still ? 8675309 : 3500000 + Math.floor(Math.random() * 4000000);
       battleWater.textContent = `Estimated water about to evaporate: ${water.toLocaleString("en-US")} litres`;
@@ -962,7 +934,6 @@
     const payload = buildPayloadFromForm();
     closeBattleModal();
     vscode.postMessage({ type: "startMatch", config: payload });
-    switchTab("live");
   }
 
   // Demo simulation covering sabotage, taskkill DQ, and Round 2 adaptation
@@ -1161,6 +1132,7 @@
   });
 
   battleButton.addEventListener("click", openBattleModal);
+  closeVm.addEventListener("click", () => vscode.postMessage({ type: "closeVm" }));
   battleYes.addEventListener("click", confirmModalStep);
   battleNo.addEventListener("click", closeBattleModal);
   demoToggle.addEventListener("click", toggleDemo);

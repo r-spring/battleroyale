@@ -324,6 +324,7 @@ export interface BattleSettingsSnapshot {
 }
 
 export interface ArenaSnapshot {
+  arenaVm: { message: string; busy: boolean; name?: string };
   workspaceRoot: string;
   isGitRepo: boolean;
   settings: BattleSettingsSnapshot;

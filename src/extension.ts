@@ -5,9 +5,10 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { isGitRepo } from "./git";
+import { currentHead, isGitRepo } from "./git";
+import { removeArenaVm, withDisposableVm } from "./disposableVm";
 import { buildFighterPrompt } from "./prompts";
-import { discoverCatalog, resolveModelForProvider } from "./providers";
+import { resolveModelForProvider } from "./providers";
 import { BattleRoyaleOrchestrator, type StartMatchInput } from "./tournament";
 import type {
   ArenaSnapshot,
@@ -166,6 +167,10 @@ class BattleArenaController {
   private lastPostedJson = "";
   private snapshotTimer: NodeJS.Timeout | undefined;
   private isRepo = false;
+  private vmTask?: Promise<void>;
+  private vmStop?: AbortController;
+  private vmMessage = "";
+  private readonly leaseKey = "battleRoyale.disposableVm";
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -184,7 +189,8 @@ class BattleArenaController {
   async initialize(): Promise<void> {
     this.isRepo = await isGitRepo(this.workspaceRoot);
     await this.orchestrator.init();
-    void this.refreshCatalog();
+    const previous = this.context.workspaceState.get<string>(this.leaseKey);
+    if (previous) this.vmMessage = `Previous VM ${previous} needs disposal before preparing another arena.`;
   }
 
   getCatalog(): ProviderCatalog {
@@ -193,7 +199,7 @@ class BattleArenaController {
 
   async refreshCatalog(): Promise<void> {
     const settings = readSettings();
-    this.catalog = await discoverCatalog(settings.customProviders);
+    this.catalog = emptyCatalog(settings.customProviders);
     this.postSnapshot(true);
   }
 
@@ -251,6 +257,11 @@ class BattleArenaController {
     const activeMatch = this.orchestrator.getMatch();
     const snap: ArenaSnapshot = {
       workspaceRoot: this.workspaceRoot,
+      arenaVm: {
+        message: this.vmMessage,
+        busy: !!this.vmTask,
+        name: this.context.workspaceState.get<string>(this.leaseKey),
+      },
       isGitRepo: this.isRepo,
       settings,
       catalog: this.catalog,
@@ -297,15 +308,17 @@ class BattleArenaController {
       }
 
       if (type === "startMatch" && msg.config && typeof msg.config === "object") {
-        const input = msg.config as StartMatchInput;
-        await this.orchestrator.startMatch(input);
+        await this.prepareVm(msg.config as StartMatchInput);
+        return;
+      }
+
+      if (type === "closeVm") {
+        await this.stopVm();
         return;
       }
 
       if (type === "nextRound" && typeof msg.matchId === "string") {
-        const match = this.orchestrator.getMatch(msg.matchId);
-        if (match) await this.orchestrator.startRound(match.config.id, match.currentRound + 1);
-        return;
+        throw new Error("Archived rounds cannot resume on this computer. Prepare a fresh match VM from Setup.");
       }
 
       if (type === "stopRound") {
@@ -408,6 +421,75 @@ class BattleArenaController {
     }
   }
 
+  private async prepareVm(config: StartMatchInput): Promise<void> {
+    if (this.vmTask || this.context.workspaceState.get(this.leaseKey)) throw new Error("Close the current arena VM first.");
+    if (!vscode.workspace.workspaceFolders?.length) throw new Error("Open the challenge repository first.");
+    const stop = new AbortController();
+    this.vmStop = stop;
+    const status = (message: string) => {
+      this.vmMessage = message;
+      this.postSnapshot(true);
+    };
+    this.vmTask = (async () => {
+      const head = await currentHead(this.workspaceRoot);
+      const minutes = config.roundTimeoutMinutes;
+      if (stop.signal.aborted) return;
+      await withDisposableVm({
+        assets: this.context.asAbsolutePath("vm"),
+        workspace: this.workspaceRoot,
+        fighters: config.roster.length,
+        minutes,
+        commit: head.commit,
+        lease: name => this.context.workspaceState.update(this.leaseKey, name),
+        status,
+      }, async name => {
+        status(`VM ${name} ready · commit ${head.commit.slice(0, 8)} · ${config.roster.length} accounts · expires in ${minutes} min. Fighter execution is offline.`);
+        if (stop.signal.aborted) return;
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            clearTimeout(timer);
+            stop.signal.removeEventListener("abort", finish);
+            resolve();
+          };
+          const timer = setTimeout(finish, minutes * 60_000);
+          stop.signal.addEventListener("abort", finish, { once: true });
+        });
+      });
+    })();
+    try {
+      await this.vmTask;
+      this.vmMessage = "Arena closed.";
+    } catch (err) {
+      this.vmMessage = err instanceof Error ? err.message : String(err);
+      throw err;
+    } finally {
+      this.vmTask = undefined;
+      this.vmStop = undefined;
+      this.postSnapshot(true);
+    }
+  }
+
+  async stopVm(): Promise<void> {
+    if (this.vmTask) {
+      this.vmStop?.abort();
+      await this.vmTask;
+      return;
+    }
+    const name = this.context.workspaceState.get<string>(this.leaseKey);
+    if (!name) return;
+    const choice = await vscode.window.showWarningMessage(`Dispose of arena VM ${name} and its disk?`, { modal: true }, "Dispose VM");
+    if (choice !== "Dispose VM" || this.context.workspaceState.get(this.leaseKey) !== name) return;
+    await removeArenaVm(name);
+    await this.context.workspaceState.update(this.leaseKey, undefined);
+    this.vmMessage = "Arena closed.";
+    this.postSnapshot(true);
+  }
+
+  async shutdown(): Promise<void> {
+    this.vmStop?.abort();
+    await this.vmTask;
+  }
+
   private buildPromptPreview(cfg: StartMatchInput, slotId: string): string {
     const roster: FighterConfig[] = (cfg.roster ?? []).map((f, i) => {
       const resolved = resolveModelForProvider(f.provider, f.model, this.catalog);
@@ -472,6 +554,8 @@ class BattleArenaController {
   }
 }
 
+let activeController: BattleArenaController | undefined;
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
   let controller: BattleArenaController | undefined;
@@ -483,6 +567,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   controller = new BattleArenaController(context, workspaceRoot, orchestrator);
+  activeController = controller;
   await controller.initialize();
 
   const sidebarProvider = new BattleRoyaleSidebarProvider(orchestrator);
@@ -501,7 +586,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void controller?.refreshCatalog();
     }),
     vscode.commands.registerCommand("battleRoyale.stopRound", () => {
-      void orchestrator.stopActiveRound();
+      return controller?.stopVm();
     }),
     vscode.commands.registerCommand("battleRoyale.exportArchive", async () => {
       const m: MatchState | undefined = orchestrator.getMatch();
@@ -528,6 +613,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 }
 
-export function deactivate(): void {
-  // Disposables registered in activate() handle cleanup automatically.
+export async function deactivate(): Promise<void> {
+  await activeController?.shutdown();
 }

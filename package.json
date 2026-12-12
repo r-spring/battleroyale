@@ -1,7 +1,7 @@
 {
   "name": "battle-royale",
   "displayName": "Battle Royale",
-  "description": "Unfettered, multi-round adversarial AI coding Battle Royale arena: pit Claude, Codex, Grok, Antigravity, Gemini, and custom agents against each other inside a shared git-worktree battlefield with zero process killing, aggressive prompt engineering, live Stance Radar, and cross-round learning.",
+  "description": "Prepare a disposable VM for a coding Battle Royale, simulate fights, and replay earlier tournaments.",
   "publisher": "r-spring",
   "version": "0.1.0",
   "license": "GPL-3.0-or-later",
@@ -77,13 +77,13 @@
       {
         "command": "battleRoyale.refreshCatalog",
         "category": "Battle Royale",
-        "title": "Refresh Provider Catalog",
+        "title": "Refresh Provider Presets",
         "icon": "$(refresh)"
       },
       {
         "command": "battleRoyale.stopRound",
         "category": "Battle Royale",
-        "title": "Stop Active Round",
+        "title": "Dispose Match VM",
         "icon": "$(debug-stop)"
       },
       {

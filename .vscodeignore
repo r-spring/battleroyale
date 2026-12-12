@@ -12,6 +12,7 @@ tsconfig.json
 *.ts
 !out/**/*.js
 !media/**
+!vm/**
 !docs/**
 !README.md
 !LICENSE
