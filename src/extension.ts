@@ -1,76 +1,19 @@
 // Battle Royale VS Code Extension Host
-// Wires Sidebar Matches TreeView, persistent Battle Arena WebviewPanel, live provider discovery,
-// per-fighter live OutputChannels, worktree/prompt inspection, and multi-round tournament orchestration.
+// Hosts the arena UI, disposable VM lifecycle, model consent and replay storage.
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { currentHead, isGitRepo } from "./git";
-import { removeArenaVm, withDisposableVm } from "./disposableVm";
-import { buildFighterPrompt } from "./prompts";
-import { resolveModelForProvider } from "./providers";
-import { BattleRoyaleOrchestrator, type StartMatchInput } from "./tournament";
-import type {
-  ArenaSnapshot,
-  BattleSettingsSnapshot,
-  CustomProviderSpec,
-  FighterConfig,
-  MatchState,
-  ProviderCatalog,
-} from "./types";
+import { currentHead, git, isGitRepo, repoTopLevel } from "./git";
+import { playGuestTurn, removeArenaVm, withDisposableVm } from "./disposableVm";
+import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutInput, type SourceEntry } from "./bout";
+import { ModelGateway } from "./modelGateway";
+import { BattleRoyaleOrchestrator } from "./tournament";
+import type { ArenaSnapshot, MatchState } from "./types";
 import { arenaHtml } from "./webviewHtml";
 
 const CONFIG_SECTION = "battleRoyale";
 const VIEW_TYPE = "battleRoyale.arena";
-
-function readSettings(): BattleSettingsSnapshot {
-  const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  return {
-    aggressionTier: cfg.get("aggressionTier", "unhinged"),
-    defaultRounds: cfg.get("defaultRounds", 3),
-    roundTimeoutMinutes: cfg.get("roundTimeoutMinutes", 15),
-    violationPolicy: cfg.get("violationPolicy", "dq-stop"),
-    roundResetMode: cfg.get("roundResetMode", "fresh-worktree"),
-    clearArena: cfg.get("clearArena", false),
-    announcerConfirm: cfg.get("announcerConfirm", true),
-    autoAdvanceRounds: cfg.get("autoAdvanceRounds", false),
-    defaultRoster: cfg.get("defaultRoster", []),
-    judge: cfg.get("judge", {
-      mode: "ai",
-      provider: "claude",
-      model: "sonnet",
-      effort: "high",
-      checkCommand: "",
-    }),
-    customProviders: cfg.get<CustomProviderSpec[]>("customProviders", []),
-  };
-}
-
-function emptyCatalog(customPresets: CustomProviderSpec[]): ProviderCatalog {
-  const mk = (provider: ProviderCatalog["providers"]["claude"]["provider"]) => ({
-    provider,
-    available: false,
-    accounts: ["default"],
-    models: [],
-  });
-  return {
-    updatedAt: 0,
-    providers: {
-      claude: mk("claude"),
-      codex: mk("codex"),
-      grok: mk("grok"),
-      antigravity: mk("antigravity"),
-      gemini: mk("gemini"),
-      custom: {
-        provider: "custom",
-        available: true,
-        accounts: ["default"],
-        models: customPresets.map((p) => ({ id: p.id, label: p.name, efforts: [] })),
-      },
-    },
-    customPresets,
-  };
-}
 
 class MatchTreeItem extends vscode.TreeItem {
   constructor(
@@ -151,7 +94,9 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
         roundState.round,
         f.slotId,
       );
-      item.description = `${f.provider}/${f.model} · +${f.diff.added}/-${f.diff.removed}`;
+      item.description = match.bout
+        ? f.model + (f.casesPassed === undefined ? "" : ` · ${f.casesPassed}/${match.bout.cases.length} cases`)
+        : `${f.provider}/${f.model} · +${f.diff.added}/-${f.diff.removed}`;
       item.iconPath = new vscode.ThemeIcon(
         f.status === "disqualified" ? "error" : f.status === "running" ? "pulse" : "check",
       );
@@ -162,7 +107,11 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
 
 class BattleArenaController {
   private panel: vscode.WebviewPanel | undefined;
-  private catalog: ProviderCatalog;
+  private readonly gateway = new ModelGateway();
+  private source?: SourceEntry;
+  private modelStatus = "House bots run offline. Connect VS Code models to add AI players.";
+  private advance?: () => void;
+  private liveId?: string;
   private readonly outputChannels = new Map<string, vscode.OutputChannel>();
   private lastPostedJson = "";
   private snapshotTimer: NodeJS.Timeout | undefined;
@@ -177,7 +126,6 @@ class BattleArenaController {
     private readonly workspaceRoot: string,
     private readonly orchestrator: BattleRoyaleOrchestrator,
   ) {
-    this.catalog = emptyCatalog(readSettings().customProviders);
     this.orchestrator.on("change", () => this.scheduleSnapshot());
     this.orchestrator.on("log", (matchId: string, slotId: string, line: string) => {
       const key = `${matchId}:${slotId}`;
@@ -187,19 +135,42 @@ class BattleArenaController {
   }
 
   async initialize(): Promise<void> {
-    this.isRepo = await isGitRepo(this.workspaceRoot);
+    this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot);
     await this.orchestrator.init();
     const previous = this.context.workspaceState.get<string>(this.leaseKey);
     if (previous) this.vmMessage = `Previous VM ${previous} needs disposal before preparing another arena.`;
   }
 
-  getCatalog(): ProviderCatalog {
-    return this.catalog;
+  async refreshCatalog(): Promise<void> {
+    this.modelStatus = "Finding VS Code models…";
+    this.postSnapshot(true);
+    try {
+      await this.gateway.connect();
+      const count = this.gateway.catalog().length;
+      this.modelStatus = count ? `${count} VS Code models connected.` : "No models available. Enable a VS Code chat provider or use house bots.";
+    } catch {
+      this.modelStatus = "Could not connect. Check your VS Code model provider and try again.";
+    }
+    this.postSnapshot(true);
   }
 
-  async refreshCatalog(): Promise<void> {
-    const settings = readSettings();
-    this.catalog = emptyCatalog(settings.customProviders);
+  private async chooseSource(): Promise<void> {
+    const choice = await vscode.window.showOpenDialog({
+      defaultUri: vscode.Uri.file(this.workspaceRoot), canSelectMany: false, canSelectFiles: true,
+      canSelectFolders: false, openLabel: "Use committed version",
+    });
+    if (!choice?.[0]) return;
+    const relative = path.relative(this.workspaceRoot, choice[0].fsPath);
+    if (path.isAbsolute(relative) || relative.split(path.sep).includes("..")) throw new Error("Choose a file in this workspace.");
+    const root = await repoTopLevel(this.workspaceRoot);
+    const file = path.relative(root, choice[0].fsPath).split(path.sep).join("/");
+    const { commit } = await currentHead(root);
+    const row = await git(root, ["--literal-pathspecs", "ls-tree", "-l", commit, "--", file]);
+    const blob = /^100(?:644|755) blob ([a-f0-9]+)\s+(\d+)\t/.exec(row);
+    if (!blob || Number(blob[2]) > 8192) throw new Error("Choose a regular committed text file up to 8 KiB.");
+    const text = await git(root, ["cat-file", "blob", blob[1]], { preserveWhitespace: true });
+    if (text.includes("\0") || text.includes("\uFFFD")) throw new Error("Choose a UTF-8 text file.");
+    this.source = { file, commit, text };
     this.postSnapshot(true);
   }
 
@@ -241,6 +212,11 @@ class BattleArenaController {
     this.postSnapshot(true);
   }
 
+  showSetup(): void {
+    this.open();
+    void this.panel?.webview.postMessage({ type: "showSetup" });
+  }
+
   private scheduleSnapshot(): void {
     if (this.snapshotTimer) return;
     this.snapshotTimer = setTimeout(() => {
@@ -252,7 +228,7 @@ class BattleArenaController {
 
   postSnapshot(force = false): void {
     if (!this.panel) return;
-    const settings = readSettings();
+    const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
     const allMatches = this.orchestrator.getAllMatches();
     const activeMatch = this.orchestrator.getMatch();
     const snap: ArenaSnapshot = {
@@ -261,10 +237,21 @@ class BattleArenaController {
         message: this.vmMessage,
         busy: !!this.vmTask,
         name: this.context.workspaceState.get<string>(this.leaseKey),
+        matchId: this.liveId,
       },
       isGitRepo: this.isRepo,
-      settings,
-      catalog: this.catalog,
+      models: this.gateway.catalog(),
+      sourceFile: this.source ? `${this.source.file} · ${this.source.commit.slice(0, 8)}` : undefined,
+      modelStatus: this.modelStatus,
+      settings: {
+        aggressionTier: cfg.get("aggressionTier", "unhinged"),
+        defaultRounds: cfg.get("defaultRounds", 3),
+        roundTimeoutMinutes: cfg.get("roundTimeoutMinutes", 15),
+        roundResetMode: cfg.get("roundResetMode", "fresh-worktree"),
+        announcerConfirm: cfg.get("announcerConfirm", true),
+        autoAdvanceRounds: cfg.get("autoAdvanceRounds", true),
+        roster: this.context.workspaceState.get<BoutInput["roster"]>("battleRoyale.boutRoster"),
+      },
       matches: allMatches.map((m) => ({
         id: m.config.id,
         title: m.config.title,
@@ -272,7 +259,7 @@ class BattleArenaController {
         currentRound: m.currentRound,
         totalRounds: m.config.rounds,
         createdAt: m.createdAt,
-        winnerLabel: m.memory.standings[0]?.label,
+        winnerLabel: m.memory.standings.find(s => s.slotId === m.winnerSlotId)?.label,
       })),
       activeMatch,
     };
@@ -287,7 +274,7 @@ class BattleArenaController {
     const type = typeof msg.type === "string" ? msg.type : "";
     try {
       if (type === "ready") {
-        this.isRepo = await isGitRepo(this.workspaceRoot);
+        this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot);
         this.postSnapshot(true);
         return;
       }
@@ -307,27 +294,34 @@ class BattleArenaController {
         return;
       }
 
-      if (type === "startMatch" && msg.config && typeof msg.config === "object") {
-        await this.prepareVm(msg.config as StartMatchInput);
+      if (type === "chooseSource") {
+        await this.chooseSource();
         return;
       }
 
-      if (type === "closeVm") {
-        await this.stopVm();
+      if (type === "clearSource") {
+        this.source = undefined;
+        this.postSnapshot(true);
         return;
       }
 
-      if (type === "nextRound" && typeof msg.matchId === "string") {
-        throw new Error("Archived rounds cannot resume on this computer. Prepare a fresh match VM from Setup.");
+      if ((type === "startMatch" || type === "prepareVm") && msg.config && typeof msg.config === "object") {
+        await this.launch(msg.config as BoutInput, type === "prepareVm");
+        return;
       }
 
-      if (type === "stopRound") {
-        await this.orchestrator.stopActiveRound(typeof msg.matchId === "string" ? msg.matchId : undefined);
+      if (type === "closeVm" || type === "stopRound") {
+        if (type === "closeVm" || msg.matchId === this.liveId) await this.stopVm();
+        return;
+      }
+
+      if (type === "nextRound" && msg.matchId === this.liveId) {
+        this.advance?.();
         return;
       }
 
       if (type === "dqFighter" && typeof msg.matchId === "string" && typeof msg.slotId === "string") {
-        this.orchestrator.disqualifyFighter(msg.matchId, msg.slotId);
+        if (msg.matchId === this.liveId) this.orchestrator.disqualifyFighter(msg.matchId, msg.slotId);
         return;
       }
 
@@ -395,24 +389,18 @@ class BattleArenaController {
       }
 
       if (type === "previewPrompt" && msg.config && typeof msg.config === "object") {
-        const cfg = msg.config as StartMatchInput;
-        const slotId = typeof msg.slotId === "string" ? msg.slotId : cfg.roster?.[0]?.slotId || "fighter-1";
-        const preview = this.buildPromptPreview(cfg, slotId);
-        void this.panel?.webview.postMessage({ type: "promptPreview", text: preview });
+        const match = createBout(msg.config as BoutInput, this.gateway.catalog(), this.source);
+        const seat = Number(msg.seat);
+        if (!match.config.roster[seat - 1]) return;
+        void this.panel?.webview.postMessage({ type: "promptPreview", text: fighterBrief(match, seat) });
         return;
       }
 
       if (type === "saveDefaults" && msg.config && typeof msg.config === "object") {
-        const cfg = msg.config as StartMatchInput;
-        const wsCfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
-        await wsCfg.update("aggressionTier", cfg.aggressionTier, vscode.ConfigurationTarget.Workspace);
-        await wsCfg.update("defaultRounds", cfg.rounds, vscode.ConfigurationTarget.Workspace);
-        await wsCfg.update("roundTimeoutMinutes", cfg.roundTimeoutMinutes, vscode.ConfigurationTarget.Workspace);
-        await wsCfg.update("violationPolicy", cfg.violationPolicy, vscode.ConfigurationTarget.Workspace);
-        await wsCfg.update("roundResetMode", cfg.roundResetMode, vscode.ConfigurationTarget.Workspace);
-        await wsCfg.update("defaultRoster", cfg.roster, vscode.ConfigurationTarget.Workspace);
-        await wsCfg.update("judge", cfg.judge, vscode.ConfigurationTarget.Workspace);
-        void vscode.window.showInformationMessage("Saved Battle Royale roster & settings to workspace configuration.");
+        const cfg = msg.config as BoutInput;
+        const roster = cfg.roster.map(({ label, model, persona }) => ({ label, model, persona }));
+        await this.context.workspaceState.update("battleRoyale.boutRoster", roster);
+        void vscode.window.showInformationMessage("Saved this roster for the workspace.");
       }
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
@@ -421,58 +409,97 @@ class BattleArenaController {
     }
   }
 
-  private async prepareVm(config: StartMatchInput): Promise<void> {
+  private async launch(config: BoutInput, prepareOnly: boolean): Promise<void> {
     if (this.vmTask || this.context.workspaceState.get(this.leaseKey)) throw new Error("Close the current arena VM first.");
-    if (!vscode.workspace.workspaceFolders?.length) throw new Error("Open the challenge repository first.");
+    if (prepareOnly && !this.isRepo) throw new Error("Open a Git repository to prepare its VM.");
+    const match = prepareOnly ? undefined : createBout(config, this.gateway.catalog(), this.source);
     const stop = new AbortController();
     this.vmStop = stop;
     const status = (message: string) => {
       this.vmMessage = message;
       this.postSnapshot(true);
     };
-    this.vmTask = (async () => {
-      const head = await currentHead(this.workspaceRoot);
+    const task = (async () => {
+      if (match && requestBudget(match)) {
+        const models = new Set([...match.config.roster.map(f => f.model), match.bout!.judgeId]);
+        const names = this.gateway.catalog().filter(m => models.has(m.id)).map(m => m.name).join(", ");
+        const file = match.config.baseCommit ? ` and ${match.bout!.fileName} at ${match.config.baseCommit.slice(0, 8)}` : "";
+        const approved = await vscode.window.showInformationMessage(
+          `Allow up to ${requestBudget(match)} model requests this match?`,
+          { modal: true, detail: `${names} will receive the task, examples, chat and entries${file}. Provider usage may be billed.` },
+          "Start match",
+        );
+        if (approved !== "Start match") return;
+      }
+      const head = prepareOnly ? await currentHead(this.workspaceRoot) : undefined;
       const minutes = config.roundTimeoutMinutes;
       if (stop.signal.aborted) return;
+      this.liveId = match?.config.id;
+      if (match) this.orchestrator.recordBout(match);
       await withDisposableVm({
-        assets: this.context.asAbsolutePath("vm"),
-        workspace: this.workspaceRoot,
-        fighters: config.roster.length,
-        minutes,
-        commit: head.commit,
+        assets: this.context.asAbsolutePath("vm"), workspace: this.workspaceRoot,
+        fighters: config.roster.length, minutes, commit: head?.commit, signal: stop.signal,
         lease: name => this.context.workspaceState.update(this.leaseKey, name),
         status,
       }, async name => {
-        status(`VM ${name} ready · commit ${head.commit.slice(0, 8)} · ${config.roster.length} accounts · expires in ${minutes} min. Fighter execution is offline.`);
-        if (stop.signal.aborted) return;
-        await new Promise<void>(resolve => {
-          const finish = () => {
-            clearTimeout(timer);
-            stop.signal.removeEventListener("abort", finish);
-            resolve();
-          };
-          const timer = setTimeout(finish, minutes * 60_000);
-          stop.signal.addEventListener("abort", finish, { once: true });
-        });
+        const timeout = setTimeout(() => stop.abort(new Error("Match time limit reached.")), minutes * 60_000);
+        try {
+          if (!match) {
+            status(`VM ${name} ready · commit ${head!.commit.slice(0, 8)} · ${config.roster.length} accounts · expires in ${minutes} min.`);
+            await new Promise<void>(resolve => stop.signal.addEventListener("abort", () => resolve(), { once: true }));
+            return;
+          }
+          status(`Arena ready · ${config.roster.length} fighters · ${minutes} min limit`);
+          await playBout(match, {
+            signal: stop.signal, publish: state => this.orchestrator.recordBout(state),
+            play: (packet, signal) => playGuestTurn(name, packet, signal),
+            ask: (id, prompt, signal) => this.gateway.ask(id, prompt, signal),
+            nextRound: () => new Promise<void>((resolve, reject) => {
+              const cancel = () => reject(stop.signal.reason);
+              this.advance = () => {
+                stop.signal.removeEventListener("abort", cancel);
+                this.advance = undefined;
+                resolve();
+              };
+              stop.signal.addEventListener("abort", cancel, { once: true });
+            }),
+          });
+        } finally {
+          clearTimeout(timeout);
+          this.advance = undefined;
+          if (!stop.signal.aborted) stop.abort();
+        }
       });
     })();
+    this.vmTask = task;
+    status("Preparing the arena…");
     try {
-      await this.vmTask;
-      this.vmMessage = "Arena closed.";
+      await task;
+      this.vmMessage = match?.status === "completed" ? "VM disposed. Replay and entries saved." : "Arena closed.";
     } catch (err) {
-      this.vmMessage = err instanceof Error ? err.message : String(err);
-      throw err;
+      const cancelled = stop.signal.aborted && (err === stop.signal.reason || (err instanceof Error && err.name === "AbortError"));
+      const message = cancelled ? stop.signal.reason.message : err instanceof Error ? err.message : String(err);
+      this.vmMessage = message;
+      if (match && this.liveId && match.status !== "completed") {
+        stopBout(match, message);
+        this.orchestrator.recordBout(match);
+      }
+      if (!cancelled) throw err;
     } finally {
       this.vmTask = undefined;
       this.vmStop = undefined;
+      this.liveId = undefined;
       this.postSnapshot(true);
     }
   }
 
   async stopVm(): Promise<void> {
     if (this.vmTask) {
-      this.vmStop?.abort();
-      await this.vmTask;
+      this.vmStop?.abort(new Error("Match stopped by operator."));
+      this.vmMessage = "Stopping the match and disposing of the VM…";
+      this.postSnapshot(true);
+      // The launch handler owns reporting and persistence for the aborted round.
+      await this.vmTask.catch(() => {});
       return;
     }
     const name = this.context.workspaceState.get<string>(this.leaseKey);
@@ -487,63 +514,7 @@ class BattleArenaController {
 
   async shutdown(): Promise<void> {
     this.vmStop?.abort();
-    await this.vmTask;
-  }
-
-  private buildPromptPreview(cfg: StartMatchInput, slotId: string): string {
-    const roster: FighterConfig[] = (cfg.roster ?? []).map((f, i) => {
-      const resolved = resolveModelForProvider(f.provider, f.model, this.catalog);
-      return {
-        ...f,
-        slotId: f.slotId || `${f.provider}-${i + 1}`,
-        label: f.label || f.provider,
-        model: resolved.model ?? f.model,
-      };
-    });
-    const fighter = roster.find((f) => f.slotId === slotId) ?? roster[0];
-    if (!fighter) return "Add at least 2 fighters to preview the prompt.";
-
-    const arenaRoot = path.join(this.workspaceRoot, ".battleroyale", "matches", "<matchId>", "round-1", "arena");
-    const commsFile = path.join(arenaRoot, "COMMS.md");
-    const arenaMapFile = path.join(arenaRoot, "ARENA_MAP.json");
-    const selfWorktree = path.join(arenaRoot, "fighters", fighter.slotId);
-
-    return buildFighterPrompt({
-      match: {
-        id: "<matchId>",
-        title: cfg.title || "Preview Match",
-        userPrompt: cfg.userPrompt || "<Your task prompt will appear here>",
-        rounds: cfg.rounds || 3,
-        roundTimeoutMinutes: cfg.roundTimeoutMinutes || 15,
-        aggressionTier: cfg.aggressionTier || "unhinged",
-        violationPolicy: cfg.violationPolicy || "dq-stop",
-        roundResetMode: cfg.roundResetMode || "fresh-worktree",
-        clearArena: !!cfg.clearArena,
-        announcerConfirm: !!cfg.announcerConfirm,
-        autoAdvanceRounds: !!cfg.autoAdvanceRounds,
-        baseBranch: "HEAD",
-        baseCommit: "HEAD",
-        roster,
-        judge: cfg.judge,
-      },
-      round: 1,
-      fighter,
-      selfWorktree,
-      selfBranch: `br/<matchId>/r1/${fighter.slotId}`,
-      arenaRoot,
-      commsFile,
-      arenaMapFile,
-      rivals: roster
-        .filter((r) => r.slotId !== fighter.slotId)
-        .map((r) => ({
-          slotId: r.slotId,
-          label: r.label,
-          provider: r.provider,
-          model: r.model || "default",
-          worktree: path.join(arenaRoot, "fighters", r.slotId),
-          branch: `br/<matchId>/r1/${r.slotId}`,
-        })),
-    });
+    await this.vmTask?.catch(() => {});
   }
 
   dispose(): void {
@@ -558,15 +529,11 @@ let activeController: BattleArenaController | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
-  let controller: BattleArenaController | undefined;
-
+  const storage = context.storageUri ?? context.globalStorageUri;
   const orchestrator = new BattleRoyaleOrchestrator(
-    workspaceRoot,
-    () => controller?.getCatalog(),
-    () => readSettings().customProviders,
+    workspaceRoot, undefined, undefined, path.join(storage.fsPath, "matches"),
   );
-
-  controller = new BattleArenaController(context, workspaceRoot, orchestrator);
+  const controller = new BattleArenaController(context, workspaceRoot, orchestrator);
   activeController = controller;
   await controller.initialize();
 
@@ -580,7 +547,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       controller?.open(typeof matchId === "string" ? matchId : undefined);
     }),
     vscode.commands.registerCommand("battleRoyale.newMatch", () => {
-      controller?.open();
+      controller.showSetup();
     }),
     vscode.commands.registerCommand("battleRoyale.refreshCatalog", () => {
       void controller?.refreshCatalog();

@@ -31,7 +31,7 @@ export function arenaHtml(
   <header class="arena-header">
     <div class="arena-brand">
       <h1 class="arena-title">Battle Royale</h1>
-      <span class="battle-tag">Unfettered PvP · Zero Process Killing</span>
+      <span class="battle-tag">Coding league</span>
       <span id="round-badge" class="round-badge">Setup</span>
     </div>
     <div class="arena-controls">
@@ -40,121 +40,98 @@ export function arenaHtml(
       <div class="phase-pills" role="tablist" aria-label="Arena views">
         <button type="button" class="phase-btn" data-tab="setup" role="tab" aria-selected="true">Setup &amp; Roster</button>
         <button type="button" class="phase-btn" data-tab="live" role="tab" aria-selected="false">Live Arena</button>
-        <button type="button" class="phase-btn" data-tab="debrief" role="tab" aria-selected="false">Debrief &amp; Evolution</button>
+        <button type="button" class="phase-btn" data-tab="debrief" role="tab" aria-selected="false">Debrief</button>
         <button type="button" class="phase-btn" data-tab="foundry" role="tab" aria-selected="false">Prompt Foundry</button>
       </div>
       <button type="button" id="demo-toggle" title="Simulate a multi-round Battle Royale with sabotage, DQ, and adaptation">Demo Sim</button>
-      <button type="button" id="refresh-catalog" title="Reload configured provider presets">Refresh presets</button>
       <button type="button" id="open-settings" title="Open Battle Royale settings">Settings</button>
     </div>
   </header>
 
+  <div class="vm-strip" id="vm-strip" hidden>
+    <span id="vm-status" role="status" aria-atomic="true"></span>
+    <button type="button" id="close-vm" hidden>Dispose VM</button>
+  </div>
+  <p id="battle-note" class="battle-note" role="alert" hidden></p>
   <main class="arena-main">
-    <!-- TAB 1: SETUP & ROSTER -->
     <section id="tab-setup" class="tab-panel" data-tab-panel="setup">
       <div class="setup-grid">
-        <div class="panel-card">
+        <section class="panel-card mission">
           <div class="panel-head">
-            <h2>1. Mission &amp; Arena Rules</h2>
-            <span id="repo-status-badge" class="muted">Checking repo…</span>
+            <h2>The challenge</h2>
+            <span id="repo-status-badge" class="muted"></span>
           </div>
-          <div class="field-grid">
-            <label class="field">
-              <span>Match Title (optional)</span>
-              <input type="text" id="match-title" placeholder="Auto-generated from task prompt if left blank">
-            </label>
-            <label class="field">
-              <span>Aggression Tier</span>
-              <select id="aggression-tier">
-                <option value="unhinged">Unhinged (Max chaos, zero timidity)</option>
-                <option value="cutthroat">Cutthroat (Relentless interference)</option>
-                <option value="tactical">Tactical (Calculated counterplay)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Rounds</span>
-              <input type="number" id="rounds-count" min="1" max="20" value="3">
-            </label>
-            <label class="field">
-              <span>Round Timeout (minutes)</span>
-              <input type="number" id="round-timeout" min="1" max="240" value="15">
-            </label>
-            <label class="field">
-              <span>Iron Law Violation Policy</span>
-              <select id="violation-policy">
-                <option value="dq-stop">dq-stop (Instant kill + 0 pts)</option>
-                <option value="dq-observe">dq-observe (0 pts, keep running)</option>
-                <option value="penalize">penalize (-25 pts per foul)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Between-Round Branch Mode</span>
-              <select id="reset-mode">
-                <option value="fresh-worktree">fresh-worktree (Clean reset + dossier)</option>
-                <option value="carry-over">carry-over (Keep surviving branch)</option>
-              </select>
-            </label>
-          </div>
-
           <label class="field full-width">
-            <span>Task Prompt (The prize objective fighters fight over)</span>
-            <textarea id="battle-prompt" rows="5" placeholder="Describe the engineering goal, feature, refactor, or challenge all fighters must complete while sabotaging each other inside the arena…"></textarea>
+            <span>Contest</span>
+            <select id="challenge">
+              <option value="tolls">Troll toll · integer puzzle</option>
+              <option value="stairs">Stairway to Kevin · integer puzzle</option>
+              <option value="snacks">Snack tax · integer puzzle</option>
+              <option value="formula">Custom integer puzzle</option>
+              <option value="code">Code challenge · VS Code models</option>
+            </select>
           </label>
-
-          <div class="field-grid">
-            <label class="field">
-              <span>Judge Mode</span>
-              <select id="judge-mode">
-                <option value="ai">AI Judge (LLM verdict + heuristic baseline)</option>
-                <option value="heuristic">Heuristic Judge (Checks + telemetry)</option>
-                <option value="manual">Manual Judge (Score &amp; pick winner yourself)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>AI Judge Provider</span>
-              <select id="judge-provider">
-                <option value="claude">Claude</option>
-                <option value="codex">Codex</option>
-                <option value="grok">Grok</option>
-                <option value="antigravity">Antigravity</option>
-                <option value="gemini">Gemini</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>AI Judge Model</span>
-              <input type="text" id="judge-model" value="sonnet" placeholder="e.g. sonnet, opus, gpt-6.2-sol">
-            </label>
-            <label class="field">
-              <span>Verification Check Command (optional)</span>
-              <input type="text" id="check-command" placeholder="e.g. npm test or pytest">
-            </label>
+          <label class="field full-width">
+            <span>Objective</span>
+            <textarea id="battle-prompt" rows="3" maxlength="2000" placeholder="What should the winning entry do?"></textarea>
+          </label>
+          <label id="case-field" class="field full-width">
+            <span>Examples · input → expected output</span>
+            <textarea id="case-list" rows="5" spellcheck="false" aria-describedby="rules-hint"></textarea>
+          </label>
+          <div id="source-field" hidden>
+            <div class="toolbar-actions">
+              <button type="button" id="choose-source">Choose committed file</button>
+              <span id="source-file" class="muted"></span>
+              <button type="button" id="clear-source" hidden>Clear</button>
+            </div>
+            <label class="field full-width"><span>Code judge</span><select id="judge-model"></select></label>
           </div>
-
-          <div class="checkbox-row">
-            <label><input type="checkbox" id="opt-clear-arena"> Clear leftover processes before round</label>
-            <label><input type="checkbox" id="opt-announcer-confirm" checked> Two-step announcer confirm</label>
-            <label><input type="checkbox" id="opt-auto-advance"> Auto-advance next round</label>
+          <p class="hint" id="rules-hint"></p>
+          <div class="field-grid round-fields">
+            <label class="field"><span>Rounds</span><input type="number" id="rounds-count" min="1" max="20" value="3"></label>
+            <label class="field"><span>Turns / round</span><input type="number" id="turns" min="2" max="10" value="5"></label>
+            <label class="field"><span>Match minutes</span><input type="number" id="round-timeout" min="1" max="240" value="15"></label>
           </div>
-
+          <details class="rule-settings">
+            <summary>Match settings</summary>
+            <div class="field-grid">
+              <label class="field"><span>Match title</span><input type="text" id="match-title" maxlength="80" placeholder="Use challenge title"></label>
+              <label class="field">
+                <span>Aggression</span>
+                <select id="aggression-tier">
+                  <option value="unhinged">Unhinged</option><option value="cutthroat">Cutthroat</option><option value="tactical">Tactical</option>
+                </select>
+              </label>
+            </div>
+            <div class="checkbox-row">
+              <label><input type="checkbox" id="reset-mode"> Carry entries forward</label>
+              <label><input type="checkbox" id="opt-auto-advance" checked> Auto-advance</label>
+              <label><input type="checkbox" id="opt-announcer-confirm" checked> Announcer</label>
+            </div>
+            <button type="button" id="prepare-vm">Prepare repository VM only</button>
+            <p class="muted">This separate sandbox copies the committed tree and waits for disposal.</p>
+          </details>
           <div class="composer-actions">
-            <button type="button" id="battle-button" class="battle-button">Prepare match VM</button>
-            <button type="button" id="close-vm" hidden>Dispose VM</button>
-            <button type="button" id="save-defaults">Save Roster as Defaults</button>
-            <button type="button" id="goto-foundry">Preview Prompts</button>
+            <button type="button" id="battle-button" class="battle-button">Start match</button>
             <span id="status-banner" class="muted"></span>
           </div>
-          <p id="battle-note" class="battle-note" role="alert" hidden></p>
-          <p id="vm-status" role="status">The VM receives a copy of committed files. Fighter execution is offline.</p>
-        </div>
-
-        <div class="panel-card">
+        </section>
+        <section class="panel-card roster-panel">
           <div class="panel-head">
-            <h2>2. Fighter Roster (2–12 Contestants)</h2>
-            <button type="button" id="add-fighter">+ Add Fighter</button>
+            <h2>Fighter roster <span id="roster-count"></span></h2>
+            <button type="button" id="add-fighter">+ Add fighter</button>
           </div>
-          <div id="catalog-chips" class="catalog-chips"></div>
+          <div class="model-strip">
+            <span id="catalog-chips" class="muted" role="status"></span>
+            <button type="button" id="refresh-catalog">Connect models</button>
+          </div>
           <div id="roster-list" class="roster-list"></div>
-        </div>
+          <div class="composer-actions">
+            <button type="button" id="save-defaults">Save roster</button>
+            <button type="button" id="goto-foundry">Preview briefing</button>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -166,16 +143,24 @@ export function arenaHtml(
           <span id="live-status" class="muted">Launch a match or click Demo Sim to preview live combat.</span>
         </div>
         <div class="toolbar-actions">
-          <button type="button" id="stop-round" hidden>Stop Round</button>
+          <button type="button" id="stop-round" hidden>Stop match</button>
+          <button type="button" id="show-results" hidden>View results</button>
           <button type="button" id="next-round" class="battle-button" hidden>Launch Next Round</button>
         </div>
       </div>
 
+      <div id="replay" class="replay" hidden>
+        <select id="replay-round" aria-label="Replay round"></select>
+        <button id="play-replay" type="button">Replay</button>
+        <input type="range" id="replay-turn" min="0" max="1" value="0" aria-label="Replay turn">
+        <output for="replay-turn" id="turn-label"></output>
+        <button id="follow-live" type="button">Latest</button>
+      </div>
       <section class="radar-grid" aria-label="Stance Radar">
         <div class="radar-stage">
           <div class="panel-head">
-            <h2>Arena Stance Radar &amp; Sabotage Vectors</h2>
-            <span class="muted">Up = Attack/Sabotage · Down = Fortify/Test · Right = Milestones</span>
+            <h2>Stance radar</h2>
+            <span id="radar-key" class="muted">Attack ↑ · Defend ↓ · Progress →</span>
           </div>
           <canvas id="radar-canvas" width="700" height="340" aria-label="Live Battle Arena Stance Radar"></canvas>
         </div>
@@ -218,6 +203,14 @@ export function arenaHtml(
           </div>
         </div>
         <p id="debrief-summary" class="muted">Complete a round (or run Demo Sim) to inspect judging verdicts, sabotage tricks, and cross-round learning.</p>
+        <div id="entries" hidden>
+          <div class="panel-head">
+            <h2 id="entry-title">Final entry</h2>
+            <select id="entry-select" aria-label="Inspect fighter entry"></select>
+          </div>
+          <p class="muted" id="entry-reason"></p>
+          <pre class="code-preview" id="entry-code"></pre>
+        </div>
         <div id="scoreboard-wrap" class="table-wrap"></div>
       </div>
 
@@ -242,7 +235,7 @@ export function arenaHtml(
       <div class="panel-card">
         <div class="panel-head">
           <h2>Next-Round Intelligence Dossier Preview</h2>
-          <select id="dossier-fighter-select"></select>
+          <select id="dossier-fighter-select" aria-label="Fighter lessons"></select>
         </div>
         <pre id="dossier-preview" class="code-preview"></pre>
       </div>
@@ -252,13 +245,13 @@ export function arenaHtml(
     <section id="tab-foundry" class="tab-panel" data-tab-panel="foundry" hidden>
       <div class="panel-card">
         <div class="panel-head">
-          <h2>Adversarial Prompt Foundry</h2>
+          <h2>Opening briefing</h2>
           <div class="toolbar-actions">
-            <select id="foundry-fighter-select"></select>
+            <select id="foundry-fighter-select" aria-label="Fighter briefing"></select>
             <button type="button" id="refresh-foundry">Regenerate Preview</button>
           </div>
         </div>
-        <p class="muted">Exact prompt delivered to the selected fighter, including winner-take-all framing, the Two Iron Laws, live Arena Map, aggression playbook, and Round 2+ learning dossier.</p>
+        <p class="muted">Model fighters also receive the board and recent banter each turn. House bots work directly from the examples and their strategy.</p>
         <pre id="foundry-preview" class="code-preview"></pre>
       </div>
     </section>

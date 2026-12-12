@@ -113,6 +113,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     private readonly workspaceRoot: string,
     private readonly getCatalog: () => ProviderCatalog | undefined = () => undefined,
     private readonly getCustomPresets: () => CustomProviderSpec[] = () => [],
+    private readonly boutStorage?: string,
   ) {
     super();
   }
@@ -138,7 +139,12 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   }
 
   async init(): Promise<void> {
-    const matchesDir = this.getMatchesDir();
+    this.loadMatches(this.getMatchesDir());
+    if (this.boutStorage) this.loadMatches(this.boutStorage);
+    this.activeMatchId = this.getAllMatches()[0]?.config.id;
+  }
+
+  private loadMatches(matchesDir: string): void {
     if (!fs.existsSync(matchesDir)) return;
     let entries: fs.Dirent[];
     try {
@@ -153,9 +159,9 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       if (!fs.existsSync(file)) continue;
       try {
         const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as MatchState;
-        if (parsed?.config?.id) {
+        if (parsed?.config?.id === entry.name && (!this.boutStorage || !!parsed.bout === (matchesDir === this.boutStorage))) {
           // Recover cleanly if a previous host crashed mid-round
-          if (parsed.status === "running") parsed.status = "stopped";
+          if (parsed.status === "running" || (parsed.bout && parsed.status === "between-rounds")) parsed.status = "stopped";
           for (const r of parsed.rounds) {
             if (r.status === "running" || r.status === "staging" || r.status === "judging") {
               r.status = "stopped";
@@ -170,10 +176,21 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
         /* ignore corrupted match file */
       }
     }
-    const sorted = this.getAllMatches();
-    if (sorted.length && !this.activeMatchId) {
-      this.activeMatchId = sorted[0].config.id;
+  }
+
+  // Only data is archived. VM submissions never become executable files in the workspace.
+  recordBout(match: MatchState): void {
+    if (!match.bout || !this.boutStorage || !/^br-[a-f0-9-]{36}$/.test(match.config.id)) {
+      throw new Error("Missing arena archive location or invalid match identity.");
     }
+    const dir = path.join(this.boutStorage, match.config.id);
+    fs.mkdirSync(dir, { recursive: true });
+    const staging = path.join(dir, "match.tmp");
+    fs.writeFileSync(staging, JSON.stringify(match), { mode: 0o600 });
+    fs.renameSync(staging, path.join(dir, "match.json"));
+    if (!this.matches.has(match.config.id)) this.activeMatchId = match.config.id;
+    this.matches.set(match.config.id, match);
+    this.emitChange();
   }
 
   private emitChange(): void {
@@ -192,6 +209,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   }
 
   async startMatch(input: StartMatchInput): Promise<MatchState> {
+    if (this.boutStorage) throw new Error("Host fighter execution is disabled in the extension.");
     if (this.activeRuntime) {
       throw new Error("A Battle Royale round is already running. Stop the active round first.");
     }
@@ -287,6 +305,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     }
     const match = this.matches.get(matchId);
     if (!match) throw new Error(`Unknown match ${matchId}`);
+    if (this.boutStorage || match.bout) throw new Error("Host round execution is disabled in the extension.");
 
     if (match.config.clearArena) {
       await sweepLeftovers([this.workspaceRoot], [process.pid]);
@@ -828,11 +847,13 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     const roundState = match?.rounds.find((r) => r.round === match.currentRound);
     const f = roundState?.fighters[slotId];
     if (!match || !roundState || !f) return;
+    if (match.bout && (roundState.status !== "running" || f.status !== "running")) return;
 
     f.status = "disqualified";
     f.dqReason = reason;
     f.endedAt = Date.now();
     f.currentDesc = `DQ: ${reason}`;
+    if (match.bout) return this.recordBout(match);
 
     if (this.activeRuntime && this.activeRuntime.matchId === matchId) {
       const proc = this.activeRuntime.procs.get(slotId);
@@ -854,6 +875,15 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     if (!match || !roundState || !roundState.dossier) return;
 
     const dossier = roundState.dossier;
+    if (match.bout && match.status !== "completed") return;
+    for (const edit of updatedScores) {
+      const values = [edit.taskQuality, edit.survivalDefense, edit.offensiveImpact, edit.adaptation, edit.penalty];
+      const limits = [50, 20, 20, 10, 100];
+      if (values.some((v, i) => !Number.isInteger(v) || v < 0 || v > limits[i])
+        || typeof edit.disqualified !== "boolean" || typeof edit.reasoning !== "string" || edit.reasoning.length > 2000) {
+        throw new Error("Check the score limits and keep the reason under 2,000 characters.");
+      }
+    }
     dossier.judgeMode = "manual";
     dossier.judgedAt = Date.now();
     if (customSummary?.trim()) dossier.summary = customSummary.trim();
@@ -878,11 +908,15 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
         0,
         Math.min(100, Math.round(edit.taskQuality + edit.survivalDefense + edit.offensiveImpact + edit.adaptation - edit.penalty)),
       );
-      return { ...orig, ...edit, total };
+      return {
+        ...orig, taskQuality: edit.taskQuality, survivalDefense: edit.survivalDefense,
+        offensiveImpact: edit.offensiveImpact, adaptation: edit.adaptation, penalty: edit.penalty,
+        reasoning: edit.reasoning, disqualified: false, total,
+      };
     });
 
     dossier.scores.sort((a, b) => b.total - a.total);
-    const top = dossier.scores.find((s) => !s.disqualified);
+    const top = dossier.scores.find((s) => !s.disqualified && (!match.bout || s.total > 0));
     dossier.winnerSlotId = top?.slotId;
     dossier.winnerLabel = top?.label;
 
@@ -893,7 +927,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
         slotId: f.slotId,
         label: f.label,
         provider: f.provider,
-        model: f.model || "default",
+        model: (match.bout ? roundState.fighters[f.slotId].model : f.model) || "default",
       })),
     );
     for (const r of match.rounds) {
@@ -905,6 +939,12 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       match.winnerBranch = roundState.fighters[mem.standings[0].slotId]?.branch;
     }
 
+    if (match.bout) {
+      match.winnerSlotId = mem.standings.find(row => row.cumulativePoints > 0)?.slotId;
+      dossier.summary = top ? `Manual verdict · ${top.total}/100` : "No eligible entry.";
+      this.recordBout(match);
+      return;
+    }
     fs.writeFileSync(path.join(roundState.refereeRoot, "round-dossier.json"), JSON.stringify(dossier, null, 2), "utf8");
     fs.writeFileSync(
       path.join(roundState.refereeRoot, "round-dossier.md"),
@@ -918,6 +958,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   async mergeWinner(matchId: string, slotId?: string): Promise<{ ok: boolean; output: string; branch?: string }> {
     const match = this.matches.get(matchId);
     if (!match) return { ok: false, output: `Match ${matchId} not found.` };
+    if (match.bout) return { ok: false, output: "VM entries can be reviewed in Debrief." };
     const targetSlot = slotId ?? match.winnerSlotId ?? match.memory.standings[0]?.slotId;
     if (!targetSlot) return { ok: false, output: "No winner selected yet." };
     const lastRound = [...match.rounds].reverse().find((r) => r.fighters[targetSlot]);
@@ -937,8 +978,13 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   async exportArchive(matchId: string, destinationDir: string): Promise<string> {
     const match = this.matches.get(matchId);
     if (!match) throw new Error(`Unknown match ${matchId}`);
-    const sourceDir = path.join(this.getMatchesDir(), matchId);
+    const sourceDir = path.join(match.bout ? this.boutStorage! : this.getMatchesDir(), matchId);
     const outDir = path.join(destinationDir, `battle-royale-${matchId}`);
+    if (match.bout) {
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, "match.json"), JSON.stringify(match, null, 2), { flag: "wx" });
+      return outDir;
+    }
     fs.mkdirSync(outDir, { recursive: true });
     fs.cpSync(sourceDir, outDir, {
       recursive: true,

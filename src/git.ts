@@ -7,6 +7,7 @@ import { programPath } from "./program";
 import type { DiffStat } from "./types";
 
 export interface GitOptions {
+  preserveWhitespace?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
@@ -49,7 +50,7 @@ export function git(cwd: string, args: string[], options?: GitOptions): Promise<
       if (timer) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (err) reject(err);
-      else resolve((out ?? "").trim());
+      else resolve(options?.preserveWhitespace ? out ?? "" : (out ?? "").trim());
     };
 
     const child = execFile(

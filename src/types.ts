@@ -93,6 +93,11 @@ export interface NormalizedStreamEvent {
 }
 
 export interface CombatEvent {
+  turn?: number;
+  progress?: number;
+  passed?: number;
+  stance?: number;
+  formula?: string;
   id: string;
   t: number;
   slotId: string;
@@ -145,6 +150,11 @@ export interface DiffStat {
 }
 
 export interface FighterRoundState {
+  submission?: string;
+  casesPassed?: number;
+  blocks?: number;
+  repairs?: number;
+  submitted?: boolean;
   slotId: string;
   label: string;
   provider: ProviderId;
@@ -299,6 +309,7 @@ export interface RoundState {
 }
 
 export interface MatchState {
+  bout?: BoutRules;
   config: MatchConfig;
   createdAt: number;
   status: "draft" | "running" | "between-rounds" | "completed" | "stopped";
@@ -309,26 +320,40 @@ export interface MatchState {
   winnerBranch?: string;
 }
 
+export interface BoutRules {
+  kind: "formula" | "code";
+  turns: number;
+  cases: [number, number][];
+  fileName: string;
+  initial: string;
+  judgeId?: string;
+  completedTurn: number;
+  message?: string;
+}
+
+export interface ArenaModel {
+  id: string;
+  name: string;
+}
+
 export interface BattleSettingsSnapshot {
   aggressionTier: AggressionTier;
   defaultRounds: number;
   roundTimeoutMinutes: number;
-  violationPolicy: ViolationPolicy;
   roundResetMode: RoundResetMode;
-  clearArena: boolean;
   announcerConfirm: boolean;
   autoAdvanceRounds: boolean;
-  defaultRoster: FighterConfig[];
-  judge: JudgeConfig;
-  customProviders: CustomProviderSpec[];
+  roster?: { label: string; persona: PersonaId; model: string }[];
 }
 
 export interface ArenaSnapshot {
-  arenaVm: { message: string; busy: boolean; name?: string };
+  models: ArenaModel[];
+  sourceFile?: string;
+  modelStatus: string;
+  arenaVm: { message: string; busy: boolean; name?: string; matchId?: string };
   workspaceRoot: string;
   isGitRepo: boolean;
   settings: BattleSettingsSnapshot;
-  catalog: ProviderCatalog;
   matches: {
     id: string;
     title: string;

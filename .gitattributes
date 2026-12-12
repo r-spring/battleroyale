@@ -1,1 +1,2 @@
 vm/*.sh text eol=lf
+vm/*.py text eol=lf

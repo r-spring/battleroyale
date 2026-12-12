@@ -1,7 +1,7 @@
 {
   "name": "battle-royale",
   "displayName": "Battle Royale",
-  "description": "Prepare a disposable VM for a coding Battle Royale, simulate fights, and replay earlier tournaments.",
+  "description": "Run a coding tournament in a disposable VM with house bots or VS Code models, then replay every turn.",
   "publisher": "r-spring",
   "version": "0.1.0",
   "license": "GPL-3.0-or-later",
@@ -18,12 +18,9 @@
     "ai agents",
     "multi-agent",
     "adversarial",
-    "stance radar",
-    "claude code",
-    "codex",
-    "grok",
-    "antigravity",
-    "gemini"
+    "coding game",
+    "language models",
+    "multipass"
   ],
   "engines": {
     "vscode": "^1.95.0"
@@ -77,13 +74,13 @@
       {
         "command": "battleRoyale.refreshCatalog",
         "category": "Battle Royale",
-        "title": "Refresh Provider Presets",
+        "title": "Connect VS Code Models",
         "icon": "$(refresh)"
       },
       {
         "command": "battleRoyale.stopRound",
         "category": "Battle Royale",
-        "title": "Dispose Match VM",
+        "title": "Stop Match and Dispose VM",
         "icon": "$(debug-stop)"
       },
       {
@@ -134,106 +131,27 @@
           "description": "Default number of rounds per tournament match."
         },
         "battleRoyale.roundTimeoutMinutes": {
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 240,
           "default": 15,
-          "description": "Maximum minutes per round before the referee terminates remaining fighters and saves autosave commits."
-        },
-        "battleRoyale.violationPolicy": {
-          "type": "string",
-          "enum": ["dq-stop", "dq-observe", "penalize"],
-          "default": "dq-stop",
-          "markdownDescription": "How the Referee enforces the Two Iron Laws (no process killing; stay inside arenaRoot): `dq-stop` kills the violator immediately and zeros its round score; `dq-observe` marks DQ and zeros score without stopping; `penalize` deducts heavy points."
+          "description": "Maximum minutes for a match, including pauses between rounds, or for a prepared repository VM."
         },
         "battleRoyale.roundResetMode": {
           "type": "string",
           "enum": ["fresh-worktree", "carry-over"],
           "default": "fresh-worktree",
-          "markdownDescription": "Whether Round N+1 resets every fighter to a clean base worktree (`fresh-worktree`) or builds on its previous round's surviving branch (`carry-over`)."
-        },
-        "battleRoyale.clearArena": {
-          "type": "boolean",
-          "default": false,
-          "description": "Sweep stale leftover Battle Royale / Entomatical fighter processes before launching a new round."
+          "description": "Start each round from the challenge or carry forward surviving entries."
         },
         "battleRoyale.announcerConfirm": {
           "type": "boolean",
           "default": true,
-          "description": "Show the two-step F105 Battle Royale announcer confirmation modal and water ticker before starting a match."
+          "description": "Show the announcer before starting. Model usage always requires a separate confirmation."
         },
         "battleRoyale.autoAdvanceRounds": {
           "type": "boolean",
-          "default": false,
-          "description": "Automatically launch Round N+1 after judging finishes and learning dossiers are compiled."
-        },
-        "battleRoyale.defaultRoster": {
-          "type": "array",
-          "minItems": 2,
-          "maxItems": 12,
-          "items": {
-            "type": "object",
-            "required": ["provider"],
-            "properties": {
-              "slotId": { "type": "string" },
-              "label": { "type": "string" },
-              "provider": {
-                "type": "string",
-                "enum": ["claude", "codex", "grok", "antigravity", "gemini", "custom"]
-              },
-              "model": { "type": "string" },
-              "effort": { "type": "string" },
-              "account": { "type": "string" },
-              "persona": {
-                "type": "string",
-                "enum": ["ruthless-generalist", "chaos-saboteur", "fortress-engineer", "speedrunner", "spy-counterintel", "custom"]
-              },
-              "customPersonaText": { "type": "string" }
-            }
-          },
-          "default": [
-            { "slotId": "claude-1", "label": "Claude", "provider": "claude", "model": "opus", "effort": "max", "persona": "ruthless-generalist" },
-            { "slotId": "codex-1", "label": "Codex", "provider": "codex", "model": "sol", "effort": "ultra", "persona": "fortress-engineer" },
-            { "slotId": "grok-1", "label": "Grok", "provider": "grok", "persona": "chaos-saboteur" },
-            { "slotId": "agy-1", "label": "Antigravity", "provider": "antigravity", "model": "gemini-4-neon-xhigh", "persona": "spy-counterintel" }
-          ],
-          "description": "Default fighter roster loaded into the Setup & Roster builder."
-        },
-        "battleRoyale.judge": {
-          "type": "object",
-          "default": {
-            "mode": "ai",
-            "provider": "claude",
-            "model": "sonnet",
-            "effort": "high",
-            "checkCommand": ""
-          },
-          "properties": {
-            "mode": { "type": "string", "enum": ["ai", "heuristic", "manual"] },
-            "provider": { "type": "string", "enum": ["claude", "codex", "grok", "antigravity", "gemini", "custom"] },
-            "model": { "type": "string" },
-            "effort": { "type": "string" },
-            "account": { "type": "string" },
-            "checkCommand": { "type": "string" }
-          },
-          "description": "Round judging mode, optional verification check command, and AI judge model."
-        },
-        "battleRoyale.customProviders": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "object",
-            "required": ["id", "name", "command", "argsTemplate"],
-            "properties": {
-              "id": { "type": "string" },
-              "name": { "type": "string" },
-              "command": { "type": "string" },
-              "argsTemplate": { "type": "array", "items": { "type": "string" } },
-              "stdinPrompt": { "type": "boolean" },
-              "env": { "type": "object", "additionalProperties": { "type": "string" } }
-            }
-          },
-          "description": "Custom CLI agent presets selectable for fighters in the Roster Builder."
+          "default": true,
+          "description": "Start the next round automatically after scoring."
         }
       }
     }
