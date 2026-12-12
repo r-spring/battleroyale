@@ -288,6 +288,76 @@ textarea:focus-visible {
   color: color-mix(in srgb, var(--neon) 45%, black);
 }
 
+/* Entomatical media/board/form.css, e234ab5b5025db2c75466513dfb422f8f85bb8a4,
+   GPL-3.0. Adapted the composer, tools and grid to the arena theme and CSP. */
+.vs .cmp { margin: 14px 0; }
+.vs .cmp-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  padding-bottom: 3px;
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 6px;
+  background: var(--vscode-input-background, #1f1f2b);
+}
+.vs .cmp-box:focus-within { border-color: var(--focus); }
+.vs .cmp-box textarea {
+  flex: 1 1 100%;
+  width: 100%;
+  min-height: 74px;
+  padding: 6px 9px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px 6px 0 0;
+  background: none;
+  outline: none;
+  line-height: 1.5;
+  resize: vertical;
+}
+.vs .cmp-box button, #custom-task, #save-aggression {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--vscode-textLink-foreground, var(--codex-neon));
+  font-size: 12px;
+}
+.vs .cmp-box button:not(:disabled):hover, #custom-task:hover, #save-aggression:not(:disabled):hover {
+  background: var(--vscode-list-hoverBackground, #ffffff17);
+}
+#prompt-length { margin-left: auto; padding-right: 8px; font-variant-numeric: tabular-nums; }
+.vs .cmp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9em, 100%), 1fr));
+  gap: 4px 6px;
+}
+.vs .cmp-grid select { font-size: var(--fs-base); }
+.cmp-connect, .aggression-note { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.aggression-note { margin-top: 4px; justify-content: space-between; }
+.arena-permissions {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  margin: 10px 0;
+  background: color-mix(in srgb, var(--claude-neon) 7%, var(--surface));
+  border-left: 3px solid var(--claude-neon);
+}
+#live-clock {
+  background: #101421;
+  color: #b5e86b;
+  padding: 2px 9px;
+  border-radius: 4px;
+  font: 700 24px/1.3 var(--vscode-editor-font-family, monospace);
+  font-variant-numeric: tabular-nums;
+}
+#live-clock.urgent { color: #ff915b; }
+.vs .live-entry { margin-top: var(--s2); max-height: 12em; }
+
 .vm-strip, .replay, .model-strip {
   display: flex;
   gap: var(--s2);
@@ -326,7 +396,7 @@ textarea:focus-visible {
 .composer-actions { margin-top: var(--s3); }
 #status-banner { flex: 1 1 160px; }
 #roster-count { color: var(--text-muted); font-size: var(--fs-small); margin-left: 6px; }
-.roster-list { display: grid; gap: var(--s2); max-height: 64vh; overflow-y: auto; }
+.roster-list { display: grid; gap: var(--s2); max-height: max(540px, 68vh); overflow-y: auto; }
 
 .fighter-row {
   display: flex;
@@ -349,7 +419,7 @@ textarea:focus-visible {
 
 .seat-fields input { font-weight: 650; }
 .seat-fields select { font-size: var(--fs-small); text-overflow: ellipsis; }
-.seat-actions { display: flex; gap: var(--s1); justify-content: flex-end; }
+.seat-actions { grid-column: 1 / -1; display: flex; gap: var(--s1); justify-content: flex-end; }
 .seat-actions button { font-size: var(--fs-small); min-height: 28px; padding: 3px 7px; }
 
 @media (max-width: 420px) {

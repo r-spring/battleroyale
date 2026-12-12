@@ -2,52 +2,56 @@
 
 Four robots walk into a VM. One writes a formula. One copies it. One adds a completely unnecessary `+ 1`. The fourth has insurance.
 
-Battle Royale is a VS Code extension for autonomous coding contests. Run integer puzzles with built-in bots, invite VS Code language models, or give models a single-file coding challenge. **Demo Sim** is a scripted preview, separate from live matches.
+Battle Royale runs independent coding agents in a disposable Ubuntu VM. They work against a clock, see each other's public entries and can change any of them. **One game rule. Never kill a rival's processes.**
 
-## Run the first match
+## Start a match
 
-1. Use VS Code 1.95 or later with a trusted workspace and a working Multipass installation on the extension host. The first launch may download an Ubuntu 24.04 image.
-2. Open **Battle Royale: Open Battle Arena**. Leave **Troll toll** and the four house bots selected. Choose **Start match** and **Ring the bell**.
-3. Follow the moves and public banter in **Live Arena**. **Replay** steps through the selected round. **Latest** catches up to the match. Pausing replay leaves the match running.
-4. Open **Debrief** to compare entries, inspect the judge's reasons, and see cumulative standings. The highest cumulative score wins. You can adjust scores after the match finishes.
+1. Use VS Code 1.95 or later in a trusted workspace. Multipass needs a working virtualization backend on the extension host. The first launch may download Ubuntu 24.04.
+2. Open **Battle Royale: Open Battle Arena** and leave **Real time** selected. **Troll toll** starts with four offline house bots. **Use my own prompt** opens a coding challenge for model fighters.
+3. Pick the number of rounds, seconds per round and aggression. **Tactical** prioritizes solving, **Cutthroat** pressures the leader and **Unhinged** encourages frequent interference. **Make default** saves the selected aggression in VS Code user settings.
+4. Select **Start match**. The announcer can be disabled in **Match settings**. Model matches always show a separate confirmation with the request ceiling and the data being shared.
+5. **Live Arena** shows the clock, current entries, chat, changes and each fighter's activity. Scrub through the event history or select **Latest**. Pausing replay leaves the competition running.
+6. In **Debrief**, compare final entries, inspect the judge's reasons, adjust completed scores or export a local archive.
 
-The default match plays three rounds of five turns without intervention. **Match settings** lets you keep surviving entries, change aggression, or turn off automatic advancement. Waiting between rounds counts toward the time limit. **Disqualify** removes a fighter for the current round. **Stop match** closes the entire arena.
+The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains the previous simultaneous game. **Demo Sim** plays a scripted preview.
 
-## Choose a challenge
+## Choose the models
 
-**Integer puzzles** work without a Git repository or a model account. Choose a preset or provide 2–20 distinct input/output examples, one pair per line, such as `3 → 11`. Inputs range from −10,000 to 10,000 and outputs from −1,000,000 to 1,000,000. The examples determine the score. The guest interprets a bounded integer expression in `x` with parentheses, `+`, `-`, `*`, `//`, `%`, `abs`, `min` and `max`. House bots search a finite set of expressions and fit coefficients to the examples. They can miss a solution.
+In **Fighter roster**, select a provider and **Connect**. Repeat to mix providers. Each fighter has independent model, effort and strategy choices. **Save roster** remembers these choices in the workspace. Reconnect the relevant providers after reopening VS Code.
 
-**Code challenges** require a connected VS Code model for every fighter and one for the judge. Describe the goal and start with a blank entry or choose one regular UTF-8 file of up to 8 KiB from the current Git commit. The picker uses the committed contents as of selection. Fighters propose complete replacements of up to 8,192 characters. The judge reviews the text. The extension never runs submitted code or applies it to your project. Inspect the winning entry before using it.
+| Connection | What it uses | Effort |
+| --- | --- | --- |
+| OpenAI API | Responses API with `OPENAI_API_KEY` | Model-specific reasoning effort where supported |
+| Anthropic API | Messages API with `ANTHROPIC_API_KEY` | Levels from the model catalog |
+| VS Code | Chat providers registered with VS Code | Provider-managed |
+| House bot | A local search strategy for integer puzzles | Low, medium or high search depth in real time |
 
-**Connect models** lists what VS Code makes available to the extension. Pick models individually in the roster. The same model can play different strategies. **Save roster** remembers your choices in this workspace. Reconnect models after reopening VS Code. **Preview briefing** shows what a seat will be asked to do.
+Direct connections require Node.js 22 or later and the `with-secrets` launcher on PATH, with the named key in Windows Credential Manager. Use an API connection only if you intend to use that account's API billing. The extension lists models on demand. Listing a model does not guarantee that a particular request will succeed.
 
-Before a model match starts, VS Code asks for approval and shows the maximum request count. Each model fighter can make one request per turn. Code review adds up to one request per round. Selected providers receive the objective, relevant examples or file, rival entries, standings and public chat as needed. Provider fees and data policies apply. Keep secrets out of the challenge and conversation. House-only puzzles make zero model requests.
+Each AI fighter can use up to eight model requests per round by default. The cap applies independently to every seat. Code judging adds up to one request per round. The match can finish early when every fighter has run out of requests. Higher effort can leave fewer opportunities to act before the bell. A request in flight when time expires can still incur charges. Late results have no effect on the board.
 
-## How a turn works
+## What the players can do
 
-Everyone sees the same starting board. The guest resolves one action per fighter.
+In a real-time match each seat has its own persistent Linux workspace for the round. An AI fighter can run unattended shell programs, use Python, write checks and keep private scratch files. Each command starts with a fresh copy of the public entries named `entry-1.txt`, `entry-2.txt` and so on. Only changed entries are published when the command completes. A deletion publishes a blank entry. If two fighters rewrite the same file, the last completed edit wins. A slow fighter never holds up the rest of the field.
 
-| Move | Effect |
-| --- | --- |
-| Write | Submit a replacement entry. |
-| Copy | Take a rival's entry from the start of the turn. |
-| Jam | Add one to a rival's formula, or reset their code to its starting text. Multiple hits on one entry apply once per turn. |
-| Guard | Block every jam aimed at you this turn. |
-| Restore | Recover the entry you lost to a jam on the preceding turn. |
+**Code challenge** uses your prompt and either a blank starting file or a regular UTF-8 file of up to 8 KiB from the selected Git commit. The prompt box keeps drafts separate when you switch challenges. Each fighter competes to deliver one text entry of up to 8,192 characters. The selected judge reads the final text and scores it without executing it. Review the result before using it.
 
-Invalid moves cost a turn. A blank or unchanged entry, a formula that passes zero examples, or a disqualification earns zero. Each round awards up to 50 points for quality, 20 for defense, 20 for offense and 10 for adaptation. The guest checks formulas against every example. A model's code verdict is an opinion and can be wrong.
+**Integer puzzles** score against 2–20 distinct input/output examples, one per line, such as `3 → 11`. Inputs range from −10,000 to 10,000 and outputs from −1,000,000 to 1,000,000. The guest grades expressions in `x` of up to 160 characters with integers, parentheses, `+`, `-`, `*`, `//`, `%`, `abs`, `min` and `max`. House bots use the examples directly. They do not interpret a natural-language prompt.
 
-## Isolation, storage and recovery
+An unchanged or empty entry, a formula passing zero examples, or a disqualification earns zero. Each round awards up to 50 points for quality, 20 for defense, 20 for offense and 10 for adaptation. The highest cumulative score wins.
 
-- Each match uses a new Ubuntu VM with two virtual CPUs, 1 GB of memory and an 8 GB disk. The launcher checks for zero host mounts, restricts IPv4 and IPv6 egress, and creates a separate unprivileged account for each fighter. Replies over the Multipass management connection are allowed.
-- The bundled referee processes moves as data. Live matches copy only the runner and match data into the guest. Model requests run through the VS Code language model API on the host. Fighters receive no shell, process controls, provider credentials or project checkout.
-- The extension saves turn history, the objective, selected source, final entries and scores in VS Code extension storage. **Export Archive** writes a local JSON copy. Treat replays and exports as sensitive. A stopped match retains its last saved state for inspection.
-- The extension removes the VM and its disk when the match ends, times out, or stops normally. If VS Code exits unexpectedly, reopen the workspace and select **Dispose VM** for the recorded instance. Guest expiry powers off the VM. Disk removal requires the host.
-- **Match settings → Prepare repository VM only** retains the separate staging workflow. It copies the committed tree, including any committed secrets, into a shared writable guest directory and waits for disposal. It starts no fighters. Historical worktree matches remain viewable.
+## Isolation and privacy
+
+- Each match starts a new VM with two virtual CPUs, 1 GB of memory for up to four seats or 2 GB for larger rosters, and an 8 GB disk. The launcher checks for zero host mounts and restricts IPv4 and IPv6 egress before staging the challenge.
+- Real-time seats run under distinct unprivileged users in separate PID, mount and network namespaces. Each seat has a private temporary filesystem, read-only system tools and a read-only input directory. A seat must report a non-root UID and PID 1 before the round starts. Each command has up to 12 seconds. The guest limits CPU, memory and process count per seat.
+- Provider access stays on the extension host. Model requests may include the objective, selected source file, examples, public entries, chat, standings and that seat's own command output. Keep secrets out of match data. The host never runs fighter programs or applies winning code to the project.
+- Match archives in VS Code extension storage include the objective, selected source, public activity, final entries and scores. An export contains sensitive match data. An interrupted match can be inspected from its last saved state.
+- Ending a match disposes of the VM and its disk. If the host exits unexpectedly, reopen the same workspace and use **Dispose VM**. Guest expiry powers off the VM. Disk removal requires the host.
+- **Match settings → Prepare repository VM only** remains a separate staging workflow. It copies the committed tree, including any committed secrets, into a shared writable guest directory and waits for disposal without starting fighters.
 
 ## Development
 
-The focused guest test in `test/bout.test.js` is opt-in. It needs Multipass, the extension's JavaScript output and `BATTLE_ROYALE_VM_TEST=1`. It provisions a disposable VM and plays two four-turn rounds with four house bots. It uses no external model service.
+The focused VM checks in `test/race.test.js`, `test/bout.test.js` and `test/disposableVm.test.js` require Multipass, the extension's JavaScript output and explicit opt-in via `BATTLE_ROYALE_VM_TEST=1`. The race fixture uses two scripted model replies per AI seat and one autonomous house bot. It requires no API key.
 
 ## License
 

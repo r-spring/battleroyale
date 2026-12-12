@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { currentHead, git, isGitRepo, repoTopLevel } from "./git";
-import { playGuestTurn, removeArenaVm, withDisposableVm } from "./disposableVm";
+import { openLiveSeat, playGuestTurn, removeArenaVm, withDisposableVm } from "./disposableVm";
 import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutInput, type SourceEntry } from "./bout";
 import { ModelGateway } from "./modelGateway";
 import { BattleRoyaleOrchestrator } from "./tournament";
@@ -95,7 +95,7 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
         f.slotId,
       );
       item.description = match.bout
-        ? f.model + (f.casesPassed === undefined ? "" : ` · ${f.casesPassed}/${match.bout.cases.length} cases`)
+        ? f.model + (f.effort ? ` · ${f.effort}` : "") + (f.casesPassed === undefined ? "" : ` · ${f.casesPassed}/${match.bout.cases.length} cases`)
         : `${f.provider}/${f.model} · +${f.diff.added}/-${f.diff.removed}`;
       item.iconPath = new vscode.ThemeIcon(
         f.status === "disqualified" ? "error" : f.status === "running" ? "pulse" : "check",
@@ -109,7 +109,8 @@ class BattleArenaController {
   private panel: vscode.WebviewPanel | undefined;
   private readonly gateway = new ModelGateway();
   private source?: SourceEntry;
-  private modelStatus = "House bots run offline. Connect VS Code models to add AI players.";
+  private modelStatus = "House bots work offline. Connect a provider to list its models.";
+  private connecting = false;
   private advance?: () => void;
   private liveId?: string;
   private readonly outputChannels = new Map<string, vscode.OutputChannel>();
@@ -141,17 +142,22 @@ class BattleArenaController {
     if (previous) this.vmMessage = `Previous VM ${previous} needs disposal before preparing another arena.`;
   }
 
-  async refreshCatalog(): Promise<void> {
-    this.modelStatus = "Finding VS Code models…";
+  async refreshCatalog(provider: "vscode" | "openai" | "anthropic" = "vscode"): Promise<void> {
+    if (this.vmTask || this.connecting) return;
+    this.connecting = true;
+    this.modelStatus = `Finding ${provider === "vscode" ? "VS Code" : provider} models…`;
     this.postSnapshot(true);
     try {
-      await this.gateway.connect();
+      if (provider === "vscode") await this.gateway.connect();
+      else await this.gateway.connectProvider(provider);
       const count = this.gateway.catalog().length;
-      this.modelStatus = count ? `${count} VS Code models connected.` : "No models available. Enable a VS Code chat provider or use house bots.";
-    } catch {
-      this.modelStatus = "Could not connect. Check your VS Code model provider and try again.";
+      this.modelStatus = count ? `${count} connected models. API usage may be billed.` : "No models listed. Try another provider.";
+    } catch (err) {
+      this.modelStatus = provider !== "vscode" && err instanceof Error ? err.message : "Check access to your VS Code model provider.";
+    } finally {
+      this.connecting = false;
+      this.postSnapshot(true);
     }
-    this.postSnapshot(true);
   }
 
   private async chooseSource(): Promise<void> {
@@ -243,8 +249,11 @@ class BattleArenaController {
       models: this.gateway.catalog(),
       sourceFile: this.source ? `${this.source.file} · ${this.source.commit.slice(0, 8)}` : undefined,
       modelStatus: this.modelStatus,
+      connecting: this.connecting,
       settings: {
         aggressionTier: cfg.get("aggressionTier", "unhinged"),
+        seconds: cfg.get("roundSeconds", 90),
+        requests: cfg.get("requestsPerFighter", 8),
         defaultRounds: cfg.get("defaultRounds", 3),
         roundTimeoutMinutes: cfg.get("roundTimeoutMinutes", 15),
         roundResetMode: cfg.get("roundResetMode", "fresh-worktree"),
@@ -285,7 +294,7 @@ class BattleArenaController {
       }
 
       if (type === "refreshCatalog") {
-        await this.refreshCatalog();
+        await this.refreshCatalog(msg.provider === "openai" || msg.provider === "anthropic" ? msg.provider : "vscode");
         return;
       }
 
@@ -396,9 +405,15 @@ class BattleArenaController {
         return;
       }
 
+      if (type === "saveAggression" && (msg.value === "unhinged" || msg.value === "cutthroat" || msg.value === "tactical")) {
+        await vscode.workspace.getConfiguration(CONFIG_SECTION).update("aggressionTier", msg.value, vscode.ConfigurationTarget.Global);
+        this.postSnapshot(true);
+        return;
+      }
+
       if (type === "saveDefaults" && msg.config && typeof msg.config === "object") {
         const cfg = msg.config as BoutInput;
-        const roster = cfg.roster.map(({ label, model, persona }) => ({ label, model, persona }));
+        const roster = cfg.roster.map(({ label, model, persona, effort }) => ({ label, model, persona, effort }));
         await this.context.workspaceState.update("battleRoyale.boutRoster", roster);
         void vscode.window.showInformationMessage("Saved this roster for the workspace.");
       }
@@ -411,6 +426,7 @@ class BattleArenaController {
 
   private async launch(config: BoutInput, prepareOnly: boolean): Promise<void> {
     if (this.vmTask || this.context.workspaceState.get(this.leaseKey)) throw new Error("Close the current arena VM first.");
+    if (this.connecting) throw new Error("Wait for model discovery to finish.");
     if (prepareOnly && !this.isRepo) throw new Error("Open a Git repository to prepare its VM.");
     const match = prepareOnly ? undefined : createBout(config, this.gateway.catalog(), this.source);
     const stop = new AbortController();
@@ -426,7 +442,8 @@ class BattleArenaController {
         const file = match.config.baseCommit ? ` and ${match.bout!.fileName} at ${match.config.baseCommit.slice(0, 8)}` : "";
         const approved = await vscode.window.showInformationMessage(
           `Allow up to ${requestBudget(match)} model requests this match?`,
-          { modal: true, detail: `${names} will receive the task, examples, chat and entries${file}. Provider usage may be billed.` },
+          { modal: true, detail: `${names} will receive the task, examples, chat and entries${file}. ${match.bout!.seconds
+            ? "Fighters run unattended commands in isolated VM workspaces and receive their own command output. They can edit every public entry. " : ""}Provider usage may be billed.` },
           "Start match",
         );
         if (approved !== "Start match") return;
@@ -453,7 +470,8 @@ class BattleArenaController {
           await playBout(match, {
             signal: stop.signal, publish: state => this.orchestrator.recordBout(state),
             play: (packet, signal) => playGuestTurn(name, packet, signal),
-            ask: (id, prompt, signal) => this.gateway.ask(id, prompt, signal),
+            openSeat: (seat, signal) => openLiveSeat(name, seat, signal),
+            ask: (id, prompt, signal, effort) => this.gateway.ask(id, prompt, signal, effort),
             nextRound: () => new Promise<void>((resolve, reject) => {
               const cancel = () => reject(stop.signal.reason);
               this.advance = () => {

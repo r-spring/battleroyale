@@ -23,6 +23,14 @@
   const roundTimeoutEl = document.getElementById("round-timeout");
   const challenge = document.getElementById("challenge");
   const turns = document.getElementById("turns");
+  const mode = document.getElementById("play-mode");
+  const seconds = document.getElementById("round-seconds");
+  const requestLimit = document.getElementById("request-limit");
+  const liveClock = document.getElementById("live-clock");
+  const connectSource = document.getElementById("connect-source");
+  const judgeEffort = document.getElementById("judge-effort");
+  const customTask = document.getElementById("custom-task");
+  const saveAggression = document.getElementById("save-aggression");
   const examples = document.getElementById("case-list");
   const sourcePicker = document.getElementById("choose-source");
   const sourceClear = document.getElementById("clear-source");
@@ -123,19 +131,69 @@
     { label: "Copy Cat", model: "local", persona: "spy-counterintel" },
   ];
 
+  // Adapted from Entomatical media/board/form.js (setChoices and grow),
+  // e234ab5b5025db2c75466513dfb422f8f85bb8a4, GPL-3.0. Preserve open menus
+  // during arena updates and grow via rows to keep the strict webview CSP.
   function selectOptions(select, choices, value) {
-    select.replaceChildren(...choices.map(([key, label]) => new Option(label, key)));
-    if (choices.some(([key]) => key === value)) select.value = value;
+    const key = JSON.stringify(choices);
+    if (select.dataset.choices !== key) {
+      select.replaceChildren(...choices.map(([id, label]) => new Option(label, id)));
+      select.dataset.choices = key;
+    }
+    if (choices.some(([id]) => id === value)) select.value = value;
   }
 
+  function fillEffort(box, model, selected) {
+    const local = model === "local";
+    const options = local ? ["low", "medium", "high"] : snapshot.models.find(m => m.id === model)?.efforts || [];
+    const choices = local ? [] : [["", options.length ? "Provider default" : "Automatic"]];
+    for (const option of options) choices.push([option, option[0].toUpperCase() + option.slice(1)]);
+    const wanted = selected ?? box.dataset.want;
+    selectOptions(box, choices, options.includes(wanted) ? wanted : local ? "medium" : "");
+    box.disabled = !options.length || (local && mode.value === "classic");
+    box.title = local ? "House bot search depth" : options.length ? "Provider reasoning effort" : "Effort is managed by the provider";
+  }
+
+  function growPrompt() {
+    document.getElementById("prompt-length").textContent = `${battlePromptEl.value.length.toLocaleString()} / 12,000`;
+    if (battlePromptEl.offsetParent === null) return;
+    battlePromptEl.rows = 4;
+    const line = parseFloat(getComputedStyle(battlePromptEl).lineHeight);
+    if (line) battlePromptEl.rows = Math.max(4, Math.min(14, Math.ceil((battlePromptEl.scrollHeight - 12) / line)));
+  }
+
+  function updateRules() {
+    const live = mode.value === "live";
+    const code = challenge.value === "code";
+    document.getElementById("classic-turns").hidden = live;
+    document.getElementById("live-seconds").hidden = !live;
+    document.getElementById("live-requests").hidden = !live;
+    document.getElementById("arena-permissions").hidden = !live;
+    document.getElementById("aggression-note").textContent = ({
+      tactical: "Solve first. Interfere only with a clear advantage.",
+      cutthroat: "Balance solving with pressure on the leader.",
+      unhinged: "Play dirty early and often. Keep a backup.",
+    })[aggressionTierEl.value];
+    saveAggression.disabled = aggressionTierEl.value === snapshot.settings?.aggressionTier;
+    document.getElementById("rules-hint").textContent = code
+      ? "AI fighters compete to deliver a single file of up to 8,192 characters. The judge reads the final text."
+      : live ? "House bots solve the examples. AI fighters also read your prompt. Score against 2–20 example pairs."
+      : "Match 2–20 examples. Jams add one to a rival’s result. Guard or restore on the next turn.";
+  }
+
+  let previousChallenge;
   function showPreset() {
+    if (previousChallenge) presets[previousChallenge] = [battlePromptEl.value, examples.value];
+    previousChallenge = challenge.value;
     [battlePromptEl.value, examples.value] = presets[challenge.value];
     const code = challenge.value === "code";
     document.getElementById("case-field").hidden = code;
     document.getElementById("source-field").hidden = !code;
-    document.getElementById("rules-hint").textContent = code
-      ? "Each player writes a complete entry of up to 8,192 characters. Rivals can copy it or roll it back. The judge reviews the text."
-      : "Match 2–20 examples with one expression in x. Jams add one to a rival’s result. Guard against a hit or restore on the next turn.";
+    customTask.hidden = code;
+    sourcePicker.hidden = !code;
+    sourceClear.hidden = !code || !snapshot.sourceFile;
+    growPrompt();
+    updateRules();
     renderRoster();
   }
 
@@ -147,6 +205,7 @@
       p.hidden = p.dataset.tabPanel !== tab;
     });
     if (tab === "foundry") requestPromptPreview();
+    if (tab === "setup") growPrompt();
   }
 
   function switchFeedTab(feed) {
@@ -171,10 +230,12 @@
     return {
       title: matchTitleEl.value.trim() || (["formula", "code"].includes(preset) ? "" : challenge.selectedOptions[0].text.split(" · ")[0]),
       kind: preset === "code" ? "code" : "formula", userPrompt: battlePromptEl.value.trim(), examples: examples.value,
-      rounds: Number(roundsCountEl.value), turns: Number(turns.value),
+      rounds: Number(roundsCountEl.value), turns: mode.value === "live" ? 5 : Number(turns.value),
+      seconds: mode.value === "live" ? Number(seconds.value) : undefined,
+      requests: mode.value === "live" ? Number(requestLimit.value) : undefined,
       roundTimeoutMinutes: Number(roundTimeoutEl.value), aggressionTier: aggressionTierEl.value,
       carryOver: resetModeEl.checked, announcerConfirm: optAnnouncerConfirm.checked,
-      autoAdvanceRounds: optAutoAdvance.checked, roster: rosterDraft, judgeId: judgeModelEl.value,
+      autoAdvanceRounds: optAutoAdvance.checked, roster: rosterDraft, judgeId: judgeModelEl.value, judgeEffort: judgeEffort.value,
     };
   }
 
@@ -189,6 +250,8 @@
     const s = snapshot.settings;
     aggressionTierEl.value = s.aggressionTier;
     roundsCountEl.value = String(s.defaultRounds);
+    seconds.value = String(s.seconds);
+    requestLimit.value = String(s.requests);
     roundTimeoutEl.value = String(s.roundTimeoutMinutes);
     resetModeEl.checked = s.roundResetMode === "carry-over";
     optAnnouncerConfirm.checked = s.announcerConfirm;
@@ -202,13 +265,14 @@
 
   function updateBudget() {
     const count = rosterDraft.filter(p => p.model !== "local").length;
-    const calls = (count * Number(turns.value) + (challenge.value === "code" ? 1 : 0)) * Number(roundsCountEl.value);
+    const calls = (count * Number(mode.value === "live" ? requestLimit.value : turns.value) + (challenge.value === "code" ? 1 : 0)) * Number(roundsCountEl.value);
     const usage = calls ? `Up to ${calls} model requests` : "Offline · no model charges";
     statusBanner.textContent = `${rosterDraft.length} fighters · ${usage}`;
     const code = challenge.value === "code";
     const unavailable = rosterDraft.some(p => p.model === "local" ? code : !snapshot.models.some(m => m.id === p.model));
-    battleButton.disabled = !settingsInitialized || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name || demoMatch);
+    battleButton.disabled = !settingsInitialized || !!snapshot.connecting || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name || demoMatch);
     if (unavailable) statusBanner.textContent = code ? "Connect models and choose a model for every fighter." : "Reconnect models or switch to house bots.";
+    if (!unavailable && code && !judgeModelEl.value) statusBanner.textContent = "Choose a judge for this challenge.";
     battleButton.disabled ||= unavailable || (code && !judgeModelEl.value);
   }
 
@@ -256,7 +320,7 @@
     const base = template?.label || "Challenger";
     const name = () => `${base.slice(0, 31 - String(n).length)} ${n}`;
     while (rosterDraft.some(f => f.label === name())) n++;
-    rosterDraft.push({ persona: "ruthless-generalist", model: challenge.value === "code" ? snapshot.models[0]?.id || "" : "local",
+    rosterDraft.push({ persona: "ruthless-generalist", model: "local",
       ...template, label: name() });
     renderRoster();
     rosterList.lastElementChild?.querySelector("input")?.focus();
@@ -266,7 +330,8 @@
     const code = challenge.value === "code";
     const models = modelOptions();
     const judge = judgeModelEl.value;
-    selectOptions(judgeModelEl, models.length ? models : [["", "Connect a model first"]], judge);
+    selectOptions(judgeModelEl, [["", models.length ? "Choose a judge" : "Connect a model first"], ...models], judge);
+    fillEffort(judgeEffort, judgeModelEl.value);
     const seats = rosterDraft.map((f, idx) => {
       const card = document.createElement("article");
       card.className = "fighter-row";
@@ -288,7 +353,18 @@
         choices.unshift([f.model, code && f.model === "local" ? "Choose AI model" : "Reconnect model"]);
       }
       selectOptions(driver, choices, f.model);
-      driver.addEventListener("change", () => { f.model = driver.value; updateBudget(); });
+      const effort = document.createElement("select");
+      effort.setAttribute("aria-label", `Fighter ${idx + 1} effort`);
+      fillEffort(effort, code && f.model === "local" ? "" : f.model, f.effort);
+      if ((f.model === "local" && !code) || models.some(([id]) => id === f.model)) f.effort = effort.value;
+      driver.addEventListener("change", () => {
+        const wasLocal = f.model === "local";
+        f.model = driver.value;
+        fillEffort(effort, f.model, wasLocal ? "" : f.effort);
+        f.effort = effort.value;
+        updateBudget();
+      });
+      effort.addEventListener("change", () => { f.effort = effort.value; });
       const strategy = document.createElement("select");
       strategy.setAttribute("aria-label", `Fighter ${idx + 1} strategy`);
       selectOptions(strategy, styles, f.persona);
@@ -307,7 +383,13 @@
       remove.disabled = rosterDraft.length <= 2;
       remove.addEventListener("click", () => { rosterDraft.splice(idx, 1); renderRoster(); });
       actions.append(duplicate, remove);
-      fields.append(label, strategy, driver, actions);
+      const field = (name, control) => {
+        const wrapper = document.createElement("label");
+        wrapper.className = "field";
+        wrapper.append(name, control);
+        return wrapper;
+      };
+      fields.append(label, strategy, field("Model", driver), field("Effort", effort), actions);
       card.append(createFighterIcon(idx, f.persona), fields);
       return card;
     });
@@ -440,6 +522,22 @@
     replayButton.textContent = "Replay";
   }
 
+  function clockText(ms) {
+    const sec = Math.max(0, Math.ceil(ms / 1000));
+    return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+  }
+
+  function updateClock() {
+    const match = currentMatch();
+    const round = match?.rounds.at(-1);
+    liveClock.hidden = !round?.deadline || round.status !== "running" || !!cursor || match.config.id !== snapshot.arenaVm.matchId;
+    if (!liveClock.hidden) {
+      liveClock.textContent = clockText(round.deadline - Date.now());
+      liveClock.classList.toggle("urgent", round.deadline - Date.now() <= 10000);
+    }
+  }
+  setInterval(updateClock, 500);
+
   function recordedRound(match) {
     const round = match.rounds.find(r => r.round === (cursor?.round ?? match.currentRound)) || match.rounds.at(-1);
     if (!match.bout) return round;
@@ -450,18 +548,24 @@
     replayTurn.value = String(turn);
     replayButton.disabled = !last;
     latestButton.disabled = !cursor;
-    document.getElementById("turn-label").textContent = `Turn ${turn} / ${match.bout.turns}`;
+    document.getElementById("turn-label").textContent = match.bout.seconds
+      ? `Event ${turn} / ${last}` : `Turn ${turn} / ${match.bout.turns}`;
     if (!cursor || turn === last) return round;
     const events = round.playByPlay.filter(e => e.turn <= turn);
     const at = events[0]?.t || 0;
     const hits = round.crossHits.filter(hit => hit.t <= at);
     const fighters = {};
+    const latest = new Map();
+    for (const e of events) {
+      for (const edit of e.edits || []) if (!latest.has(edit.slotId)) latest.set(edit.slotId, edit);
+    }
     for (const f of Object.values(round.fighters)) {
       const actions = f.actions.filter(a => a.turn <= turn);
       const recent = actions.at(-1);
+      const state = latest.get(f.slotId) || recent;
       fighters[f.slotId] = {
-        ...f, actions, status: "replay", milestones: recent?.progress || 0, stance: recent?.stance || 0,
-        stanceLabel: recent?.kind || "build", casesPassed: recent?.passed, submission: recent?.formula,
+        ...f, actions, activity: undefined, status: "replay", milestones: state?.progress || 0, stance: recent?.stance || 0,
+        stanceLabel: recent?.kind || "build", casesPassed: state?.passed, submission: state?.formula,
         currentDesc: recent?.desc || "Opening bell", dqReason: undefined,
         strikesTaken: hits.filter(h => h.targetSlotId === f.slotId).length,
         strikesLanded: hits.filter(h => h.suspectSlotId === f.slotId).length,
@@ -472,6 +576,7 @@
   }
 
   function renderLiveArena(match) {
+    updateClock();
     const live = !!match?.bout && snapshot.arenaVm.matchId === match.config.id;
     const next = live && match.status === "between-rounds" && !match.config.autoAdvanceRounds;
     const done = match?.rounds?.some(r => r.dossier || r.status === "stopped");
@@ -494,9 +599,11 @@
     }
     const roundState = recordedRound(match);
     const fighters = Object.values(roundState.fighters || {});
-    const champion = match.memory?.standings?.find(s => s.slotId === match.winnerSlotId);
+    const champion = !cursor && match.memory?.standings?.find(s => s.slotId === match.winnerSlotId);
     liveTitleEl.textContent = `${match.config.title} — Round ${roundState.round} of ${match.config.rounds}`;
+    const racing = match.bout?.seconds && roundState.status === "running";
     liveStatusEl.textContent = cursor ? "Replay" : next ? "Between rounds · ready when you are"
+      : racing ? (roundState.deadline ? `Real time · ${match.config.aggressionTier}` : "Starting private workspaces…")
       : match.bout?.message || (champion ? `Champion · ${champion.label} · ${champion.cumulativePoints} pts` : roundState.status);
     document.getElementById("radar-key").textContent = match.bout?.kind === "formula"
       ? "Attack ↑ · Defend ↓ · Examples passed →" : "Attack ↑ · Defend ↓ · Progress →";
@@ -519,13 +626,13 @@
         prov.textContent = f.label;
         const tag = document.createElement("span");
         tag.className = "battle-tag";
-        tag.textContent = f.status === "disqualified" ? "DQ" : `${f.status} · ${f.stanceLabel}`;
+        tag.textContent = f.status === "disqualified" ? "DQ" : `${f.activity || f.status} · ${f.stanceLabel}`;
         head.append(prov, tag);
 
         const meta = document.createElement("div");
         meta.className = "lane-meta muted";
         const passed = match.bout?.kind === "formula" ? ` · ${f.casesPassed ?? "–"}/${match.bout.cases.length} cases` : "";
-        meta.textContent = match.bout ? `${f.model}${passed}` : `${f.provider}/${f.model} · M${f.milestones}/5 · +${f.diff.added}/-${f.diff.removed}`;
+        meta.textContent = match.bout ? `${f.model}${f.effort ? " · " + f.effort : ""}${passed}` : `${f.provider}/${f.model} · M${f.milestones}/5 · +${f.diff.added}/-${f.diff.removed}`;
 
         const stats = document.createElement("div");
         stats.className = "lane-stats";
@@ -582,6 +689,12 @@
           expression.textContent = f.submission || "Waiting for an entry…";
           card.append(expression);
         }
+        if (match.bout?.kind === "code" && !cursor && f.submission) {
+          const entry = document.createElement("pre");
+          entry.className = "code-preview live-entry";
+          entry.textContent = f.submission;
+          card.append(entry);
+        }
         card.append(actions);
         return card;
       }),
@@ -597,7 +710,9 @@
             li.className = `feed-item${ev.kind === "foul" ? " foul" : ev.flagged ? " flagged" : ""}`;
             li.dataset.provider = ev.provider;
             if (match.bout) li.dataset.seat = String(fighters.findIndex(f => f.slotId === ev.slotId));
-            li.textContent = ev.turn ? `T${ev.turn} · ${ev.desc}` : ev.desc;
+            li.textContent = match.bout?.seconds
+              ? `+${clockText(ev.t - roundState.startedAt)} · ${ev.desc}`
+              : ev.turn ? `T${ev.turn} · ${ev.desc}` : ev.desc;
             return li;
           })
         : [Object.assign(document.createElement("li"), { className: "muted", textContent: "Waiting for combat telemetry…" })]),
@@ -815,13 +930,14 @@
   function renderAll() {
     applySettingsOnce();
     catalogChips.textContent = snapshot.modelStatus || "Loading arena…";
-    refreshCatalogBtn.textContent = snapshot.models.length ? "Refresh models" : "Connect models";
+    refreshCatalogBtn.textContent = snapshot.connecting ? "Connecting…" : "Connect";
+    updateRules();
     repoStatusBadge.textContent = snapshot.isGitRepo ? "Git ready" : "Standalone";
     const vm = snapshot.arenaVm;
     const busy = vm.busy || !!vm.name;
     prepareButton.disabled = busy || !snapshot.isGitRepo || !!demoMatch;
     sourcePicker.disabled = !snapshot.isGitRepo || busy;
-    sourceClear.hidden = !snapshot.sourceFile;
+    sourceClear.hidden = challenge.value !== "code" || !snapshot.sourceFile;
     document.getElementById("source-file").textContent = snapshot.sourceFile || "Start from a blank entry";
     closeVm.hidden = !busy;
     closeVm.textContent = vm.matchId && vm.busy ? "Stop match" : "Dispose VM";
@@ -829,7 +945,7 @@
     vmStatus.textContent = vm.message;
     document.getElementById("vm-strip").hidden = !vm.message;
     demoToggle.disabled = busy && !demoMatch;
-    refreshCatalogBtn.disabled = busy;
+    refreshCatalogBtn.disabled = connectSource.disabled = busy || !!snapshot.connecting;
     updateBudget();
     const match = currentMatch();
     if (viewedRound !== match?.config.id) {
@@ -875,7 +991,13 @@
     preparingOnly = onlyVm;
     battleNote.hidden = true;
     const payload = buildPayloadFromForm();
-    if (![roundsCountEl, turns, roundTimeoutEl].every(input => input.reportValidity())) return;
+    const controls = onlyVm ? [roundTimeoutEl] : [roundsCountEl, roundTimeoutEl, ...(mode.value === "live" ? [seconds, requestLimit] : [turns])];
+    const invalid = controls.find(input => !input.validity.valid);
+    if (invalid) {
+      if (invalid === roundTimeoutEl) document.querySelector(".rule-settings").open = true;
+      invalid.reportValidity();
+      return;
+    }
     if (!onlyVm && !payload.userPrompt) {
       battleNote.textContent = "Give the fighters an objective.";
       battleNote.hidden = false;
@@ -892,7 +1014,9 @@
       : `${rosterDraft.length} fighters. ${payload.rounds} round${payload.rounds === 1 ? "" : "s"}. Somebody’s going to touch somebody else’s parentheses.`;
     battleCount.textContent = onlyVm ? "The VM and its disk are discarded when it closes." : statusBanner.textContent;
     battleCount.hidden = false;
-    battleWater.textContent = onlyVm ? "" : "The referee has been bribed with a sandwich.";
+    battleWater.textContent = onlyVm ? "" : payload.seconds
+      ? `Real time · ${payload.seconds}s per round · ${payload.aggressionTier} · no process killing`
+      : "The referee has been bribed with a sandwich.";
     battleWater.hidden = onlyVm;
     battleYes.textContent = onlyVm ? "Prepare VM" : "Ring the bell";
     overlay.hidden = false;
@@ -1095,7 +1219,19 @@
   challenge.addEventListener("change", showPreset);
   roundsCountEl.addEventListener("input", updateBudget);
   turns.addEventListener("input", updateBudget);
-  judgeModelEl.addEventListener("change", updateBudget);
+  requestLimit.addEventListener("input", updateBudget);
+  battlePromptEl.addEventListener("input", growPrompt);
+  window.addEventListener("resize", growPrompt);
+  customTask.addEventListener("click", () => {
+    challenge.value = "code";
+    showPreset();
+    battlePromptEl.focus();
+  });
+  mode.addEventListener("change", () => { updateRules(); renderRoster(); });
+  aggressionTierEl.addEventListener("change", updateRules);
+  saveAggression.addEventListener("click", () => vscode.postMessage({ type: "saveAggression", value: aggressionTierEl.value }));
+  judgeModelEl.addEventListener("change", () => { fillEffort(judgeEffort, judgeModelEl.value); updateBudget(); });
+  judgeEffort.addEventListener("change", () => { judgeEffort.dataset.want = judgeEffort.value; });
   sourcePicker.addEventListener("click", () => vscode.postMessage({ type: "chooseSource" }));
   sourceClear.addEventListener("click", () => vscode.postMessage({ type: "clearSource" }));
   battleButton.addEventListener("click", () => openBattleModal(false));
@@ -1117,7 +1253,7 @@
     playback = setInterval(() => {
       seek(Number(replayTurn.value) + 1);
       if (replayTurn.value === replayTurn.max) stopPlayback();
-    }, 1200);
+    }, currentMatch()?.bout?.seconds ? 400 : 1200);
   });
   latestButton.addEventListener("click", () => {
     stopPlayback();
@@ -1126,7 +1262,7 @@
   });
   battleNo.addEventListener("click", closeBattleModal);
   demoToggle.addEventListener("click", toggleDemo);
-  refreshCatalogBtn.addEventListener("click", () => vscode.postMessage({ type: "refreshCatalog" }));
+  refreshCatalogBtn.addEventListener("click", () => vscode.postMessage({ type: "refreshCatalog", provider: connectSource.value }));
   openSettingsBtn.addEventListener("click", () => vscode.postMessage({ type: "openSettings" }));
   gotoFoundryBtn.addEventListener("click", () => switchTab("foundry"));
   refreshFoundryBtn.addEventListener("click", requestPromptPreview);

@@ -1,7 +1,7 @@
 {
   "name": "battle-royale",
   "displayName": "Battle Royale",
-  "description": "Run a coding tournament in a disposable VM with house bots or VS Code models, then replay every turn.",
+  "description": "Race independent agents in a disposable VM. Pick models, effort and aggression, then watch and replay the competition.",
   "publisher": "r-spring",
   "version": "0.1.0",
   "license": "GPL-3.0-or-later",
@@ -121,7 +121,21 @@
           "type": "string",
           "enum": ["tactical", "cutthroat", "unhinged"],
           "default": "unhinged",
-          "markdownDescription": "Adversarial intensity injected into fighter prompts (`tactical`, `cutthroat`, or `unhinged`)."
+          "markdownDescription": "Default aggression in the arena. Tactical favors correctness, Cutthroat challenges the leader and Unhinged encourages frequent interference."
+        },
+        "battleRoyale.roundSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 600,
+          "default": 90,
+          "description": "Real-time round clock in seconds. Starts once all seats are ready."
+        },
+        "battleRoyale.requestsPerFighter": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 8,
+          "description": "Limit on model requests for each AI fighter in each real-time round."
         },
         "battleRoyale.defaultRounds": {
           "type": "integer",

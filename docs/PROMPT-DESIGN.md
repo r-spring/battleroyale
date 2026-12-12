@@ -1,6 +1,6 @@
 # Legacy worktree prompts
 
-This document describes the earlier worktree engine for historical reference. Live VM matches use the briefing in `src/bout.ts` and the turn rules in `vm/bout.py`. Players submit structured moves. The current extension never launches a fighter CLI.
+This document describes the earlier worktree engine for historical reference. Real-time matches use `src/race.ts` for the briefing and `vm/live.py` for private guest workspaces. Classic matches use `src/bout.ts` and `vm/bout.py`. The extension never launches fighter CLIs on the host.
 
 Battle Royale's prompt foundry (`src/prompts.ts`) is designed to overcome default AI assistant passivity ("timidity") while maintaining hard Referee control over OS safety and workspace isolation.
 

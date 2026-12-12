@@ -68,41 +68,61 @@ export function arenaHtml(
               <option value="stairs">Stairway to Kevin · integer puzzle</option>
               <option value="snacks">Snack tax · integer puzzle</option>
               <option value="formula">Custom integer puzzle</option>
-              <option value="code">Code challenge · VS Code models</option>
+              <option value="code">Your prompt · code challenge</option>
             </select>
           </label>
-          <label class="field full-width">
-            <span>Objective</span>
-            <textarea id="battle-prompt" rows="3" maxlength="2000" placeholder="What should the winning entry do?"></textarea>
-          </label>
+          <div class="cmp">
+            <div class="panel-head">
+              <label for="battle-prompt"><strong>Prompt for every fighter</strong></label>
+              <button type="button" id="custom-task">Use my own prompt</button>
+            </div>
+            <div class="cmp-box">
+              <textarea id="battle-prompt" rows="4" maxlength="12000" placeholder="Describe the goal and what a winning entry should do…"></textarea>
+              <button type="button" id="choose-source" hidden>+ Committed file</button>
+              <button type="button" id="clear-source" hidden>Detach file</button>
+              <button type="button" id="goto-foundry">Preview briefing</button>
+              <span class="muted" id="prompt-length"></span>
+            </div>
+          </div>
           <label id="case-field" class="field full-width">
             <span>Examples · input → expected output</span>
             <textarea id="case-list" rows="5" spellcheck="false" aria-describedby="rules-hint"></textarea>
           </label>
           <div id="source-field" hidden>
-            <div class="toolbar-actions">
-              <button type="button" id="choose-source">Choose committed file</button>
-              <span id="source-file" class="muted"></span>
-              <button type="button" id="clear-source" hidden>Clear</button>
+            <p id="source-file" class="muted"></p>
+            <div class="cmp-grid">
+              <label class="field"><span>Code judge</span><select id="judge-model"></select></label>
+              <label class="field"><span>Judge effort</span><select id="judge-effort"></select></label>
             </div>
-            <label class="field full-width"><span>Code judge</span><select id="judge-model"></select></label>
           </div>
           <p class="hint" id="rules-hint"></p>
+          <div class="cmp-grid">
+            <label class="field"><span>Play style</span><select id="play-mode">
+              <option value="live">Real time</option><option value="classic">Classic turns</option>
+            </select></label>
+            <label class="field"><span>Aggression</span>
+              <select id="aggression-tier">
+                <option value="unhinged">Unhinged</option><option value="cutthroat">Cutthroat</option><option value="tactical">Tactical</option>
+              </select>
+            </label>
+          </div>
+          <div class="aggression-note"><span class="muted" id="aggression-note"></span><button id="save-aggression" type="button">Make default</button></div>
+          <div id="arena-permissions" class="arena-permissions">
+            <strong>Full arena access · no approvals during play</strong>
+            <span>One rule. No killing a rival’s processes.</span>
+            <span class="muted">Every public entry is fair game. Each fighter has a private VM workspace with no network or host mounts.</span>
+          </div>
           <div class="field-grid round-fields">
-            <label class="field"><span>Rounds</span><input type="number" id="rounds-count" min="1" max="20" value="3"></label>
-            <label class="field"><span>Turns / round</span><input type="number" id="turns" min="2" max="10" value="5"></label>
-            <label class="field"><span>Match minutes</span><input type="number" id="round-timeout" min="1" max="240" value="15"></label>
+            <label class="field"><span>Rounds</span><input type="number" id="rounds-count" min="1" max="20" value="3" required></label>
+            <label id="classic-turns" class="field" hidden><span>Turns / round</span><input type="number" id="turns" min="2" max="10" value="5" required></label>
+            <label id="live-seconds" class="field"><span>Seconds / round</span><input type="number" id="round-seconds" min="5" max="600" value="90" required></label>
+            <label id="live-requests" class="field"><span>Calls / AI per round</span><input type="number" id="request-limit" min="1" max="100" value="8" required></label>
           </div>
           <details class="rule-settings">
             <summary>Match settings</summary>
             <div class="field-grid">
               <label class="field"><span>Match title</span><input type="text" id="match-title" maxlength="80" placeholder="Use challenge title"></label>
-              <label class="field">
-                <span>Aggression</span>
-                <select id="aggression-tier">
-                  <option value="unhinged">Unhinged</option><option value="cutthroat">Cutthroat</option><option value="tactical">Tactical</option>
-                </select>
-              </label>
+              <label class="field"><span>Match limit · minutes</span><input type="number" id="round-timeout" min="1" max="240" value="15" required></label>
             </div>
             <div class="checkbox-row">
               <label><input type="checkbox" id="reset-mode"> Carry entries forward</label>
@@ -124,12 +144,19 @@ export function arenaHtml(
           </div>
           <div class="model-strip">
             <span id="catalog-chips" class="muted" role="status"></span>
-            <button type="button" id="refresh-catalog">Connect models</button>
+            <div class="cmp-connect">
+              <select id="connect-source" aria-label="Model provider">
+                <option value="openai">OpenAI API</option>
+                <option value="anthropic">Anthropic API</option>
+                <option value="vscode">VS Code</option>
+              </select>
+              <button type="button" id="refresh-catalog">Connect</button>
+            </div>
           </div>
           <div id="roster-list" class="roster-list"></div>
           <div class="composer-actions">
             <button type="button" id="save-defaults">Save roster</button>
-            <button type="button" id="goto-foundry">Preview briefing</button>
+            <span class="muted">Choose a model and effort for each fighter.</span>
           </div>
         </section>
       </div>
@@ -139,6 +166,7 @@ export function arenaHtml(
     <section id="tab-live" class="tab-panel" data-tab-panel="live" hidden>
       <div class="panel-card round-toolbar">
         <div class="toolbar-left">
+          <output id="live-clock" aria-label="Round time remaining" aria-live="off" hidden></output>
           <strong id="live-title">No active match</strong>
           <span id="live-status" class="muted">Launch a match or click Demo Sim to preview live combat.</span>
         </div>
@@ -152,7 +180,7 @@ export function arenaHtml(
       <div id="replay" class="replay" hidden>
         <select id="replay-round" aria-label="Replay round"></select>
         <button id="play-replay" type="button">Replay</button>
-        <input type="range" id="replay-turn" min="0" max="1" value="0" aria-label="Replay turn">
+        <input type="range" id="replay-turn" min="0" max="1" value="0" aria-label="Replay position">
         <output for="replay-turn" id="turn-label"></output>
         <button id="follow-live" type="button">Latest</button>
       </div>
@@ -251,7 +279,7 @@ export function arenaHtml(
             <button type="button" id="refresh-foundry">Regenerate Preview</button>
           </div>
         </div>
-        <p class="muted">Model fighters also receive the board and recent banter each turn. House bots work directly from the examples and their strategy.</p>
+        <p class="muted">Model fighters also receive the current board, their own output and recent banter. House bots work directly from the examples and their strategy.</p>
         <pre id="foundry-preview" class="code-preview"></pre>
       </div>
     </section>

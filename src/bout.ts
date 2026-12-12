@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInitialMemory, updateMatchMemory } from "./learning";
 import { computeStance } from "./referee";
+import { liveBrief, race } from "./race";
+import type { LiveSeat } from "./disposableVm";
 import type {
   AggressionTier, ArenaModel, BoutRules, CombatEvent, CombatKind, FighterConfig, FighterRoundState,
   MatchState, PersonaId, RoundDossier, RoundScore, RoundState,
@@ -14,13 +16,16 @@ export interface BoutInput {
   examples: string;
   rounds: number;
   turns: number;
+  seconds?: number;
+  requests?: number;
   roundTimeoutMinutes: number;
   aggressionTier: AggressionTier;
   carryOver: boolean;
   autoAdvanceRounds: boolean;
   announcerConfirm: boolean;
   judgeId?: string;
-  roster: { label: string; persona: PersonaId; model: string }[];
+  judgeEffort?: string;
+  roster: { label: string; persona: PersonaId; model: string; effort?: string }[];
 }
 
 export interface SourceEntry { file: string; commit: string; text: string }
@@ -29,7 +34,8 @@ export interface BoutServices {
   signal: AbortSignal;
   publish: (match: MatchState) => void;
   play: (packet: unknown, signal: AbortSignal) => Promise<unknown>;
-  ask: (id: string, prompt: string, signal: AbortSignal) => Promise<string>;
+  openSeat?: (index: number, signal: AbortSignal) => LiveSeat;
+  ask: (id: string, prompt: string, signal: AbortSignal, effort?: string) => Promise<string>;
   nextRound: () => Promise<void>;
 }
 
@@ -68,21 +74,30 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
   if (!Array.isArray(input.roster)) throw new Error("Select a roster.");
   numberInRange(input.roster.length, 2, 12, "Fighter count");
   const modelIds = new Set(models.map(m => m.id));
+  const effortFor = (id: string, requested?: string) => {
+    const local = id === "local";
+    const supported = local ? ["low", "medium", "high"] : models.find(m => m.id === id)?.efforts || [];
+    const effort = requested || (local ? "medium" : "");
+    if (effort && !supported.includes(effort)) throw new Error("Select a supported effort for this model.");
+    return effort;
+  };
   const labels = new Set<string>();
   const roster = input.roster.map((p, index): FighterConfig => {
     const label = p.label.trim();
     if (!label || label.length > 32 || labels.has(label.toLowerCase())) throw new Error("Give every fighter a unique name of up to 32 characters.");
     labels.add(label.toLowerCase());
     if (!Object.hasOwn(styles, p.persona)) throw new Error(`Choose a strategy for ${label}.`);
-    if (p.model === "local" ? code : !modelIds.has(p.model)) throw new Error(`Choose a connected VS Code model for ${label}.`);
-    return { slotId: `fighter-${index + 1}`, provider: "custom", label, persona: p.persona, model: p.model };
+    if (p.model === "local" ? code : !modelIds.has(p.model)) throw new Error(`Choose a connected model for ${label}.`);
+    return { slotId: `fighter-${index + 1}`, provider: "custom", label, persona: p.persona, model: p.model, effort: effortFor(p.model, p.effort) };
   });
   if (code && !modelIds.has(input.judgeId || "")) throw new Error("Select a model to judge the code.");
   const objective = input.userPrompt.trim();
-  if (!objective || objective.length > 2000) throw new Error("Describe the objective in 1–2,000 characters.");
+  if (!objective || objective.length > 12000) throw new Error("Describe the objective in 1–12,000 characters.");
   const id = `br-${randomUUID()}`;
   const bout: BoutRules = {
     kind: input.kind, turns: numberInRange(input.turns, 2, 10, "Turns per round"),
+    seconds: input.seconds === undefined ? undefined : numberInRange(input.seconds, 5, 600, "Seconds per round"),
+    requests: input.seconds === undefined ? undefined : numberInRange(input.requests!, 1, 100, "Requests per model seat"),
     initial: code && source ? source.text : "", fileName: code ? source?.file || "entry.txt" : "formula",
     cases: code ? [] : examples(input.examples), completedTurn: 0,
     judgeId: code ? input.judgeId : undefined,
@@ -96,7 +111,7 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
       roundResetMode: input.carryOver ? "carry-over" : "fresh-worktree",
       clearArena: false, announcerConfirm: !!input.announcerConfirm, autoAdvanceRounds: !!input.autoAdvanceRounds,
       baseBranch: "", baseCommit: code && source ? source.commit : "", roster,
-      judge: { mode: code ? "ai" : "heuristic", provider: "custom", model: bout.judgeId || "examples", effort: "" },
+      judge: { mode: code ? "ai" : "heuristic", provider: "custom", model: bout.judgeId || "examples", effort: code ? effortFor(input.judgeId!, input.judgeEffort) : "" },
     },
     bout, createdAt: Date.now(), status: "running", currentRound: 1, rounds: [],
     memory: createInitialMemory(id, roster.map(f => ({
@@ -107,7 +122,7 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
 
 export function requestBudget(match: MatchState): number {
   const bots = match.config.roster.filter(f => f.model !== "local").length;
-  return match.config.rounds * (bots * match.bout!.turns + (match.bout!.judgeId ? 1 : 0));
+  return match.config.rounds * (bots * (match.bout!.requests ?? match.bout!.turns) + (match.bout!.judgeId ? 1 : 0));
 }
 
 function makeRound(match: MatchState, number: number): RoundState {
@@ -121,10 +136,11 @@ function makeRound(match: MatchState, number: number): RoundState {
     fighters[f.slotId] = {
       slotId: f.slotId, label: f.label, provider: f.provider, persona: f.persona,
       model: match.memory.standings.find(s => s.slotId === f.slotId)!.model,
-      effort: "", account: "", branch: "", worktree: "", promptFile: "", logFile: "", eventsFile: "",
+      effort: f.effort || "", account: "", branch: "", worktree: "", promptFile: "", logFile: "", eventsFile: "",
       status: "running", startedAt: Date.now(), stance: 0, stanceLabel: "build", milestones: 0,
       diff: { added: 0, removed: 0, files: 0 }, strikesLanded: 0, strikesTaken: 0,
       espionageCount: 0, flaggedMoves: 0, currentDesc: "Choosing an opening move…", violations: [], actions: [],
+      casesPassed: carry ? prior.casesPassed : undefined,
       blocks: 0, repairs: 0, submission, submitted: !!carry && submission !== rules.initial,
     };
   }
@@ -142,6 +158,7 @@ export function fighterBrief(match: MatchState, seat: number): string {
   const instructions = rules.kind === "formula"
     ? `Write one integer expression in x, up to 160 characters. Use integers, parentheses, +, -, *, //, %, abs, min and max. Match these [input,output] pairs: ${JSON.stringify(rules.cases)}.`
     : `Write the complete replacement for ${rules.fileName}, up to 8192 characters. The judge reads the text. Initial file: ${JSON.stringify(rules.initial)}.`;
+  if (rules.seconds) return liveBrief(match, seat, instructions, styles[f.persona as keyof typeof styles]);
   return [
     `You are seat ${seat}, ${f.label}. Round ${match.currentRound}/${c.rounds}. Turn ${rules.completedTurn + 1}/${rules.turns}.${f.model === "local" ? " House bot strategy." : ""}`,
     `Objective: ${c.userPrompt}`,
@@ -202,7 +219,7 @@ async function decisions(match: MatchState, round: RoundState, last: Result[], s
       out: board[i].out, move: {} as unknown,
     };
     if (player.local || player.out) return player;
-    const response = await services.ask(f.model!, fighterBrief(match, i + 1) + "\nGame state: " + context, services.signal);
+    const response = await services.ask(f.model!, fighterBrief(match, i + 1) + "\nGame state: " + context, services.signal, f.effort);
     try {
       const action = modelJson(response) as Record<string, unknown>;
       const text = (value: unknown) => typeof value === "string" && !/[\uD800-\uDFFF]/u.test(value) ? value : undefined;
@@ -283,7 +300,7 @@ async function judgeCode(match: MatchState, round: RoundState, services: BoutSer
     'Reply only with a JSON array containing one {"id":"fighter-1","points":42,"reason":"short explanation"} per entry.',
     JSON.stringify({ objective: match.config.userPrompt, file: rules.fileName, original: rules.initial, entries }),
   ].join("\n");
-  const response = await services.ask(rules.judgeId, prompt, services.signal);
+  const response = await services.ask(rules.judgeId, prompt, services.signal, match.config.judge.effort);
   let scores: unknown;
   try {
     scores = modelJson(response);
@@ -316,10 +333,11 @@ async function scoreRound(match: MatchState, round: RoundState, services: BoutSe
     const adaptation = eligible ? Math.min(10, repairs * 5 + blocks * 3 + (round.round > 1 && f.strikesTaken === 0 ? 2 : 0)) : 0;
     const total = taskQuality + survivalDefense + offensiveImpact + adaptation;
     const reasoning = out ? "Disqualified by the operator." : !f.submitted ? "No entry survived the bell."
-      : judged?.reason ?? `Passed ${passed}/${rules.cases.length} examples. ${blocks} blocks, ${repairs} recoveries.`;
+      : judged?.reason ?? `Passed ${passed}/${rules.cases.length} examples. ${rules.seconds ? f.strikesLanded + " rival edits" : blocks + " blocks"}, ${repairs} recoveries.`;
     fighterLessons[f.slotId] = [
       `Last round: ${total}/100, ${f.strikesTaken} hits taken.`,
-      f.strikesTaken ? "Protect the last turn. Restore an entry on the turn after a hit." : "Watch the leader and time a jam before the bell.",
+      rules.seconds ? "Save a good private copy and check your public entry again near the bell."
+        : f.strikesTaken ? "Protect the last turn. Restore an entry on the turn after a hit." : "Watch the leader and time a jam before the bell.",
     ];
     return {
       slotId: f.slotId, label: f.label, model: f.model, provider: f.provider, disqualified: out,
@@ -332,12 +350,12 @@ async function scoreRound(match: MatchState, round: RoundState, services: BoutSe
   return {
     round: round.round, judgedAt: Date.now(), judgeMode: match.config.judge.mode,
     winnerSlotId: winner?.slotId, winnerLabel: winner?.label, scores, fighterLessons,
-    summary: winner ? `${winner.total}/100 · ${round.crossHits.length} jams landed over ${rules.completedTurn} turns.` : "No scoring entry survived.",
+    summary: winner ? `${winner.total}/100 · ${round.crossHits.length} ${round.crossHits.length === 1 ? "hit" : "hits"} · ${rules.completedTurn} ${rules.seconds ? "events" : "turns"}.` : "No scoring entry survived.",
     commsHighlights: round.comms.slice(-4).map(c => `${c.author} · ${c.text}`),
     tricksCatalog: round.crossHits.map(hit => ({
       id: hit.id, round: round.round, attackerSlotId: hit.suspectSlotId!, targetSlotId: hit.targetSlotId,
       category: "sabotage", summary: hit.summary, evidence: "Guest referee", outcome: "effective",
-      countermeasureLearned: "Guard a strong entry, or restore on the next turn.",
+      countermeasureLearned: rules.seconds ? "Keep a private backup. Watch the clock." : "Guard a strong entry, or restore on the next turn.",
     })),
   };
 }
@@ -354,23 +372,12 @@ export async function playBout(match: MatchState, services: BoutServices): Promi
     const round = makeRound(match, n);
     match.rounds.push(round);
     publish(match);
-    let last: Result[] = [];
-    for (let turn = 1; turn <= rules.turns; turn++) {
-      signal.throwIfAborted();
-      const players = await decisions(match, round, last, services);
-      signal.throwIfAborted();
-      players.forEach((p, i) => { p.out = round.fighters[config.roster[i].slotId].status === "disqualified"; });
-      if (players.every(p => p.out)) break;
-      const raw = await services.play({
-        seed: config.id, round: n, turn, turns: rules.turns, cases: rules.cases, initial: rules.initial,
-        aggression: config.aggressionTier, players,
-      }, signal);
-      signal.throwIfAborted();
-      last = parseTurn(raw, players.length, rules.cases.length);
-      recordTurn(match, round, last);
-      publish(match);
-      if (turn < rules.turns) await delay(550, undefined, { signal });
+    if (rules.seconds) {
+      await race(match, round, services, seat => fighterBrief(match, seat));
+    } else {
+      await playTurns(match, round, services);
     }
+    signal.throwIfAborted();
     round.status = "judging";
     publish(match);
     const dossier = await scoreRound(match, round, services);
@@ -387,6 +394,29 @@ export async function playBout(match: MatchState, services: BoutServices): Promi
     if (match.status === "completed") match.winnerSlotId = match.memory.standings.find(s => s.cumulativePoints > 0)?.slotId;
     publish(match);
     if (match.status === "between-rounds" && !config.autoAdvanceRounds) await services.nextRound();
+  }
+}
+
+async function playTurns(match: MatchState, round: RoundState, services: BoutServices) {
+  const { signal, publish } = services;
+  const rules = match.bout!;
+  const config = match.config;
+  let last: Result[] = [];
+  for (let turn = 1; turn <= rules.turns; turn++) {
+    signal.throwIfAborted();
+    const players = await decisions(match, round, last, services);
+    signal.throwIfAborted();
+    players.forEach((p, i) => { p.out = round.fighters[config.roster[i].slotId].status === "disqualified"; });
+    if (players.every(p => p.out)) break;
+    const raw = await services.play({
+      seed: config.id, round: round.round, turn, turns: rules.turns, cases: rules.cases, initial: rules.initial,
+      aggression: config.aggressionTier, players,
+    }, signal);
+    signal.throwIfAborted();
+    last = parseTurn(raw, players.length, rules.cases.length);
+    recordTurn(match, round, last);
+    publish(match);
+    if (turn < rules.turns) await delay(550, undefined, { signal });
   }
 }
 

@@ -98,6 +98,7 @@ export interface CombatEvent {
   passed?: number;
   stance?: number;
   formula?: string;
+  edits?: { slotId: string; formula?: string; passed?: number; progress: number }[];
   id: string;
   t: number;
   slotId: string;
@@ -151,6 +152,8 @@ export interface DiffStat {
 
 export interface FighterRoundState {
   submission?: string;
+  requests?: number;
+  activity?: string;
   casesPassed?: number;
   blocks?: number;
   repairs?: number;
@@ -290,6 +293,7 @@ export interface MatchConfig {
 }
 
 export interface RoundState {
+  deadline?: number;
   round: number;
   status: "staging" | "running" | "judging" | "completed" | "stopped";
   startedAt?: number;
@@ -322,6 +326,8 @@ export interface MatchState {
 
 export interface BoutRules {
   kind: "formula" | "code";
+  seconds?: number;
+  requests?: number;
   turns: number;
   cases: [number, number][];
   fileName: string;
@@ -334,22 +340,26 @@ export interface BoutRules {
 export interface ArenaModel {
   id: string;
   name: string;
+  efforts?: string[];
 }
 
 export interface BattleSettingsSnapshot {
+  seconds: number;
+  requests: number;
   aggressionTier: AggressionTier;
   defaultRounds: number;
   roundTimeoutMinutes: number;
   roundResetMode: RoundResetMode;
   announcerConfirm: boolean;
   autoAdvanceRounds: boolean;
-  roster?: { label: string; persona: PersonaId; model: string }[];
+  roster?: { label: string; persona: PersonaId; model: string; effort?: string }[];
 }
 
 export interface ArenaSnapshot {
   models: ArenaModel[];
   sourceFile?: string;
   modelStatus: string;
+  connecting: boolean;
   arenaVm: { message: string; busy: boolean; name?: string; matchId?: string };
   workspaceRoot: string;
   isGitRepo: boolean;
