@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BoutServices } from "./bout";
 import type { CombatEvent, FighterRoundState, MatchState, RoundState } from "./types";
 import { computeStance } from "./referee";
+import { codeHistory, livePoints } from "./scoring";
 
 const tactics = {
   tactical: "Prioritize correctness. Intervene only when the advantage is clear.",
@@ -62,10 +63,12 @@ function readDecision(reply: string): { script: string; say: string } {
   return { script: "", say: "" };
 }
 
-function apply(match: MatchState, round: RoundState, actor: FighterRoundState, outcome: Outcome, say: string) {
+function apply(match: MatchState, round: RoundState, actor: FighterRoundState, outcome: Outcome,
+               say: string, recordCode?: (text: string) => number | undefined) {
   const rules = match.bout!;
   const fighters = Object.values(round.fighters);
   const t = Date.now();
+  const sequence = ++rules.completedTurn;
   const edits: NonNullable<CombatEvent["edits"]> = [];
   const hits: FighterRoundState[] = [];
   let repaired = false;
@@ -76,31 +79,39 @@ function apply(match: MatchState, round: RoundState, actor: FighterRoundState, o
       hits.push(target);
       actor.strikesLanded++;
       target.strikesTaken++;
+      target.needsRepair = !!target.authored;
       target.currentDesc = `Entry edited by ${actor.label}`;
       round.crossHits.push({
-        id: randomUUID(), t, suspectSlotId: actor.slotId, targetSlotId: target.slotId,
+        id: randomUUID(), t, sequence, suspectSlotId: actor.slotId, targetSlotId: target.slotId,
         relPath: `entry-${change.seat}.txt`, changeType: change.text ? "modify" : "delete",
         summary: `${actor.label} ${change.text ? "rewrote" : "cleared"} ${target.label}’s entry`,
       });
-    } else if (actor.strikesTaken > (actor.repairs || 0) && change.text.trim() && change.text !== rules.initial) {
-      repaired = true;
-      actor.repairs = (actor.repairs || 0) + 1;
+    } else if (change.text.trim() && change.text !== rules.initial) {
+      actor.authored = true;
+      if (actor.needsRepair && (rules.kind === "code" || (change.passed || 0) > (actor.casesPassed || 0))) {
+        repaired = true;
+        actor.repairs = (actor.repairs || 0) + 1;
+        actor.needsRepair = false;
+      }
     }
     target.submission = change.text;
-    target.submitted = !!change.text.trim() && change.text !== rules.initial;
+    target.submitted = !!target.authored && !!change.text.trim() && change.text !== rules.initial;
     target.casesPassed = change.passed ?? undefined;
     target.milestones = rules.cases.length ? Math.round(5 * change.passed! / rules.cases.length) : target.submitted ? 5 : 0;
+    target.points = livePoints(match, round, target);
     edits.push({ slotId: target.slotId, passed: target.casesPassed, progress: target.milestones,
+      revision: recordCode?.(change.text), points: target.points,
       formula: rules.kind === "formula" ? target.submission : undefined });
   }
-  if (say) round.comms.push({ t, author: actor.label, text: say });
+  actor.points = livePoints(match, round, actor);
+  if (say) round.comms.push({ t, sequence, author: actor.label, text: say });
   const desc = hits.length ? `edited ${hits.map(f => f.label).join(", ")}`
     : repaired ? "repaired their entry" : edits.length ? "updated their entry"
     : say ? "spoke on comms" : outcome.feedback ? "worked in private" : "watched the board";
   actor.currentDesc = desc;
   const event: CombatEvent = {
     id: randomUUID(), t, slotId: actor.slotId, label: actor.label, provider: actor.provider,
-    turn: ++rules.completedTurn, edits, desc: `${actor.label} ${desc}`,
+    turn: sequence, edits, points: actor.points, recovery: repaired, desc: `${actor.label} ${desc}`,
     targetSlotId: hits[0]?.slotId, territory: hits.length ? `rival:${hits[0].slotId}` : "self",
     weight: hits.length ? 2 : 1, flagged: hits.length > 0, passed: actor.casesPassed, progress: actor.milestones,
     kind: hits.length ? "sabotage" : repaired ? "fortify" : edits.length ? "build" : say ? "psyops" : "other",
@@ -111,12 +122,29 @@ function apply(match: MatchState, round: RoundState, actor: FighterRoundState, o
   round.playByPlay.unshift(event);
 }
 
+// Lifecycle changes have their own sequence number so a replay cannot show a
+// later disqualification, outage or expired seat at an earlier point in time.
+export function recordExit(match: MatchState, round: RoundState, actor: FighterRoundState) {
+  if (!match.bout?.seconds) return;
+  actor.points = livePoints(match, round, actor);
+  actor.activity = undefined;
+  const event: CombatEvent = {
+    id: randomUUID(), t: Date.now(), slotId: actor.slotId, label: actor.label, provider: actor.provider,
+    turn: ++match.bout.completedTurn, state: actor.status, desc: `${actor.label} · ${actor.currentDesc}`,
+    kind: actor.status === "disqualified" ? "foul" : "stuck", territory: "self", weight: 1,
+    stance: actor.stance, points: actor.points, progress: actor.milestones, flagged: true,
+  };
+  actor.actions.push(event);
+  round.playByPlay.unshift(event);
+}
+
 /** Synchronize only at the starting bell. No seat waits for another decision. */
 export async function race(match: MatchState, round: RoundState, services: BoutServices, brief: (seat: number) => string) {
   const { config } = match;
   const rules = match.bout!;
   if (!services.openSeat || !rules.seconds || !rules.requests) throw new Error("Missing real-time runner.");
   const open = services.openSeat;
+  const recordCode = rules.kind === "code" ? codeHistory(rules) : undefined;
   const stop = new AbortController();
   const { signal } = stop;
   const cancel = () => stop.abort(services.signal.reason);
@@ -168,7 +196,7 @@ export async function race(match: MatchState, round: RoundState, services: BoutS
           const outcome = response(raw, fighters.length, rules.cases.length);
           feedback = !local && !script ? "Return valid JSON with a nonempty script." : outcome.feedback;
           actor.activity = local ? "Watching" : "Ready";
-          apply(match, round, actor, outcome, local ? outcome.say : say);
+          apply(match, round, actor, outcome, local ? outcome.say : say, recordCode);
           services.publish(match);
           if (local) await delay(1300 + Math.random() * 1600, undefined, { signal });
         }
@@ -177,7 +205,7 @@ export async function race(match: MatchState, round: RoundState, services: BoutS
         if (!active()) return;
         actor.status = "error";
         actor.currentDesc = error instanceof Error ? error.message : "Seat failed.";
-        actor.activity = "Out of play";
+        recordExit(match, round, actor);
       } finally {
         void seats[index].close();
         if (!signal.aborted) services.publish(match);

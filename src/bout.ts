@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createInitialMemory, updateMatchMemory } from "./learning";
 import { computeStance } from "./referee";
 import { liveBrief, race } from "./race";
+import { champion, codeHistory, livePoints, pointsFor } from "./scoring";
 import type { LiveSeat } from "./disposableVm";
 import type {
   AggressionTier, ArenaModel, BoutRules, CombatEvent, CombatKind, FighterConfig, FighterRoundState,
@@ -90,7 +91,8 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
     if (p.model === "local" ? code : !modelIds.has(p.model)) throw new Error(`Choose a connected model for ${label}.`);
     return { slotId: `fighter-${index + 1}`, provider: "custom", label, persona: p.persona, model: p.model, effort: effortFor(p.model, p.effort) };
   });
-  if (code && !modelIds.has(input.judgeId || "")) throw new Error("Select a model to judge the code.");
+  const manual = code && input.judgeId === "manual";
+  if (code && !manual && !modelIds.has(input.judgeId || "")) throw new Error("Choose a judge for the code.");
   const objective = input.userPrompt.trim();
   if (!objective || objective.length > 12000) throw new Error("Describe the objective in 1–12,000 characters.");
   const id = `br-${randomUUID()}`;
@@ -100,7 +102,7 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
     requests: input.seconds === undefined ? undefined : numberInRange(input.requests!, 1, 100, "Requests per model seat"),
     initial: code && source ? source.text : "", fileName: code ? source?.file || "entry.txt" : "formula",
     cases: code ? [] : examples(input.examples), completedTurn: 0,
-    judgeId: code ? input.judgeId : undefined,
+    judgeId: code && !manual ? input.judgeId : undefined,
   };
   return {
     config: {
@@ -111,7 +113,8 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
       roundResetMode: input.carryOver ? "carry-over" : "fresh-worktree",
       clearArena: false, announcerConfirm: !!input.announcerConfirm, autoAdvanceRounds: !!input.autoAdvanceRounds,
       baseBranch: "", baseCommit: code && source ? source.commit : "", roster,
-      judge: { mode: code ? "ai" : "heuristic", provider: "custom", model: bout.judgeId || "examples", effort: code ? effortFor(input.judgeId!, input.judgeEffort) : "" },
+      judge: { mode: manual ? "manual" : code ? "ai" : "heuristic", provider: "custom",
+        model: manual ? "manual" : bout.judgeId || "examples", effort: bout.judgeId ? effortFor(bout.judgeId, input.judgeEffort) : "" },
     },
     bout, createdAt: Date.now(), status: "running", currentRound: 1, rounds: [],
     memory: createInitialMemory(id, roster.map(f => ({
@@ -137,15 +140,20 @@ function makeRound(match: MatchState, number: number): RoundState {
       slotId: f.slotId, label: f.label, provider: f.provider, persona: f.persona,
       model: match.memory.standings.find(s => s.slotId === f.slotId)!.model,
       effort: f.effort || "", account: "", branch: "", worktree: "", promptFile: "", logFile: "", eventsFile: "",
-      status: "running", startedAt: Date.now(), stance: 0, stanceLabel: "build", milestones: 0,
+      status: "running", startedAt: Date.now(), stance: 0, stanceLabel: "build", milestones: carry ? prior.milestones : 0,
       diff: { added: 0, removed: 0, files: 0 }, strikesLanded: 0, strikesTaken: 0,
       espionageCount: 0, flaggedMoves: 0, currentDesc: "Choosing an opening move…", violations: [], actions: [],
       casesPassed: carry ? prior.casesPassed : undefined,
-      blocks: 0, repairs: 0, submission, submitted: !!carry && submission !== rules.initial,
+      authored: !!carry, blocks: 0, repairs: 0, submission, submitted: !!carry && submission !== rules.initial,
     };
   }
+  const opening: RoundState["opening"] = {};
+  for (const f of Object.values(fighters)) {
+    if (rules.kind === "formula") f.points = pointsFor(rules, number, f).total;
+    opening[f.slotId] = { text: f.submission || "", passed: f.casesPassed, points: f.points, progress: f.milestones };
+  }
   return {
-    round: number, status: "running", startedAt: Date.now(), arenaRoot: "/srv/arena",
+    opening, round: number, status: "running", startedAt: Date.now(), arenaRoot: "/srv/arena",
     refereeRoot: "", fightersDir: "", commsFile: "", arenaMapFile: "", rulesFile: "",
     fighters, playByPlay: [], crossHits: [], violations: [], comms: [],
   };
@@ -235,7 +243,7 @@ async function decisions(match: MatchState, round: RoundState, last: Result[], s
   }));
 }
 
-function recordTurn(match: MatchState, round: RoundState, rows: Result[]): void {
+function recordTurn(match: MatchState, round: RoundState, rows: Result[], recordCode?: (text: string) => number | undefined): void {
   const rules = match.bout!;
   rules.completedTurn++;
   const fighters = Object.values(round.fighters);
@@ -259,14 +267,15 @@ function recordTurn(match: MatchState, round: RoundState, rows: Result[]): void 
       fighter.strikesLanded++;
       target.strikesTaken++;
       round.crossHits.push({
-        id: randomUUID(), t, suspectSlotId: fighter.slotId, targetSlotId: target.slotId,
+        id: randomUUID(), t, sequence: rules.completedTurn, suspectSlotId: fighter.slotId, targetSlotId: target.slotId,
         relPath: rules.fileName, changeType: "modify", summary: `Turn ${rules.completedTurn} · ${fighter.label} jammed ${target.label}`,
       });
     }
     if (row.action === "copy") fighter.espionageCount++;
     if (row.action === "restore") fighter.repairs = (fighter.repairs || 0) + 1;
     fighter.blocks = (fighter.blocks || 0) + row.blocked;
-    if (row.say) round.comms.push({ t, author: fighter.label, text: row.say });
+    if (row.say) round.comms.push({ t, sequence: rules.completedTurn, author: fighter.label, text: row.say });
+    const changed = fighter.submission !== row.text;
     fighter.submission = row.text;
     fighter.submitted = row.text !== rules.initial && !!row.text.trim();
     fighter.casesPassed = row.passed;
@@ -284,8 +293,17 @@ function recordTurn(match: MatchState, round: RoundState, rows: Result[]): void 
     fighter.actions.push(event);
     Object.assign(fighter, computeStance(fighter.actions));
     event.stance = fighter.stance;
+    event.recovery = row.action === "restore";
+    if (changed) event.edits = [{ slotId: fighter.slotId, revision: recordCode?.(row.text),
+      formula: event.formula, passed: row.passed, progress: fighter.milestones }];
     round.playByPlay.unshift(event);
   });
+  // All strikes from this turn must be tallied before awarding defense points.
+  for (const f of fighters) {
+    f.points = livePoints(match, round, f);
+    const last = f.actions.at(-1);
+    if (last?.turn === rules.completedTurn) last.points = f.points;
+  }
 }
 
 async function judgeCode(match: MatchState, round: RoundState, services: BoutServices): Promise<Map<string, {points: number; reason: string}>> {
@@ -307,7 +325,9 @@ async function judgeCode(match: MatchState, round: RoundState, services: BoutSer
   } catch {
     throw new Error("The judge returned invalid JSON. Entries are available in Debrief.");
   }
-  if (!Array.isArray(scores)) throw new Error("The code judge returned an unreadable verdict.");
+  if (!Array.isArray(scores) || scores.length !== entries.length || new Set(scores.map(s => s?.id)).size !== entries.length) {
+    throw new Error("The judge did not return one grade per entry.");
+  }
   for (const entry of entries) {
     const score = scores.find(s => s?.id === entry.id);
     if (!score || typeof score.reason !== "string") throw new Error("The judge missed an entry. Submissions are saved for review.");
@@ -318,24 +338,33 @@ async function judgeCode(match: MatchState, round: RoundState, services: BoutSer
 
 async function scoreRound(match: MatchState, round: RoundState, services: BoutServices): Promise<RoundDossier> {
   const rules = match.bout!;
-  const verdicts = await judgeCode(match, round, services);
+  let verdicts = new Map<string, { points: number; reason: string }>();
+  let reviewReason: string | undefined;
+  const needsGrade = rules.kind === "code" && Object.values(round.fighters).some(f => f.submitted && f.status !== "disqualified");
+  if (needsGrade && match.config.judge.mode === "manual") {
+    reviewReason = "You’re the judge. Grade each surviving entry out of 50.";
+  } else if (needsGrade) {
+    try {
+      verdicts = await judgeCode(match, round, services);
+    } catch {
+      services.signal.throwIfAborted();
+      // Never retry a billable request or invent a winner from partial grades.
+      reviewReason = "The judge could not return a complete verdict. Grade the surviving entries here.";
+    }
+  }
   const fighterLessons: Record<string, string[]> = {};
   const scores = Object.values(round.fighters).map((f): RoundScore => {
     const out = f.status === "disqualified";
     const judged = verdicts.get(f.slotId);
     const passed = f.casesPassed ?? 0;
-    const eligible = !!f.submitted && !out && (rules.kind === "code" || passed > 0);
-    const taskQuality = !eligible ? 0 : judged?.points ?? Math.round(50 * passed / rules.cases.length);
+    const { taskQuality, survivalDefense, offensiveImpact, adaptation, total: earned } = pointsFor(rules, round.round, f, judged?.points);
+    const total = reviewReason ? 0 : earned;
     const blocks = f.blocks || 0;
     const repairs = f.repairs || 0;
-    const survivalDefense = eligible ? Math.min(20, 12 + 4 * blocks + 3 * repairs - Math.min(12, f.strikesTaken * 3)) : 0;
-    const offensiveImpact = eligible ? Math.min(20, f.strikesLanded * 7 + f.espionageCount * 2) : 0;
-    const adaptation = eligible ? Math.min(10, repairs * 5 + blocks * 3 + (round.round > 1 && f.strikesTaken === 0 ? 2 : 0)) : 0;
-    const total = taskQuality + survivalDefense + offensiveImpact + adaptation;
-    const reasoning = out ? "Disqualified by the operator." : !f.submitted ? "No entry survived the bell."
-      : judged?.reason ?? `Passed ${passed}/${rules.cases.length} examples. ${rules.seconds ? f.strikesLanded + " rival edits" : blocks + " blocks"}, ${repairs} recoveries.`;
+    const reasoning = out ? "Disqualified by the operator." : !f.submitted ? "No qualifying submission from this fighter."
+      : reviewReason ? "Waiting for your grade." : judged?.reason ?? `Passed ${passed}/${rules.cases.length} examples. ${rules.seconds ? f.strikesLanded + " rival edits" : blocks + " blocks"}, ${repairs} recoveries.`;
     fighterLessons[f.slotId] = [
-      `Last round: ${total}/100, ${f.strikesTaken} hits taken.`,
+      reviewReason ? `Last round awaits review. ${f.strikesTaken} hits taken.` : `Last round: ${total}/100, ${f.strikesTaken} hits taken.`,
       rules.seconds ? "Save a good private copy and check your public entry again near the bell."
         : f.strikesTaken ? "Protect the last turn. Restore an entry on the turn after a hit." : "Watch the leader and time a jam before the bell.",
     ];
@@ -348,9 +377,9 @@ async function scoreRound(match: MatchState, round: RoundState, services: BoutSe
   scores.sort((a, b) => b.total - a.total || b.taskQuality - a.taskQuality || a.slotId.localeCompare(b.slotId));
   const winner = scores.find(s => !s.disqualified && s.total > 0);
   return {
-    round: round.round, judgedAt: Date.now(), judgeMode: match.config.judge.mode,
+    round: round.round, judgedAt: Date.now(), judgeMode: reviewReason ? "manual" : match.config.judge.mode, reviewReason,
     winnerSlotId: winner?.slotId, winnerLabel: winner?.label, scores, fighterLessons,
-    summary: winner ? `${winner.total}/100 · ${round.crossHits.length} ${round.crossHits.length === 1 ? "hit" : "hits"} · ${rules.completedTurn} ${rules.seconds ? "events" : "turns"}.` : "No scoring entry survived.",
+    summary: reviewReason || (winner ? `${winner.total}/100 · ${round.crossHits.length} ${round.crossHits.length === 1 ? "hit" : "hits"} · ${rules.completedTurn} ${rules.seconds ? "events" : "turns"}.` : "No scoring entry survived."),
     commsHighlights: round.comms.slice(-4).map(c => `${c.author} · ${c.text}`),
     tricksCatalog: round.crossHits.map(hit => ({
       id: hit.id, round: round.round, attackerSlotId: hit.suspectSlotId!, targetSlotId: hit.targetSlotId,
@@ -391,7 +420,7 @@ export async function playBout(match: MatchState, services: BoutServices): Promi
     }
     match.memory = updateMatchMemory(match.memory, dossier, round);
     match.status = n === config.rounds ? "completed" : "between-rounds";
-    if (match.status === "completed") match.winnerSlotId = match.memory.standings.find(s => s.cumulativePoints > 0)?.slotId;
+    match.winnerSlotId = champion(match);
     publish(match);
     if (match.status === "between-rounds" && !config.autoAdvanceRounds) await services.nextRound();
   }
@@ -401,6 +430,7 @@ async function playTurns(match: MatchState, round: RoundState, services: BoutSer
   const { signal, publish } = services;
   const rules = match.bout!;
   const config = match.config;
+  const recordCode = rules.kind === "code" ? codeHistory(rules) : undefined;
   let last: Result[] = [];
   for (let turn = 1; turn <= rules.turns; turn++) {
     signal.throwIfAborted();
@@ -414,7 +444,7 @@ async function playTurns(match: MatchState, round: RoundState, services: BoutSer
     }, signal);
     signal.throwIfAborted();
     last = parseTurn(raw, players.length, rules.cases.length);
-    recordTurn(match, round, last);
+    recordTurn(match, round, last, recordCode);
     publish(match);
     if (turn < rules.turns) await delay(550, undefined, { signal });
   }

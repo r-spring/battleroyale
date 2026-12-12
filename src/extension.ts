@@ -57,8 +57,9 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
           vscode.TreeItemCollapsibleState.Expanded,
           m.config.id,
         );
-        item.description = `R${m.currentRound}/${m.config.rounds}`;
-        item.iconPath = new vscode.ThemeIcon(m.status === "running" ? "flame" : m.status === "completed" ? "trophy" : "history");
+        const pending = m.rounds.some(r => r.dossier?.reviewReason);
+        item.description = `R${m.currentRound}/${m.config.rounds}${pending ? " · Needs grades" : ""}`;
+        item.iconPath = new vscode.ThemeIcon(m.status === "running" ? "flame" : pending ? "edit" : m.status === "completed" ? "trophy" : "history");
         item.command = {
           command: "battleRoyale.openArena",
           title: "Open Match",
@@ -79,7 +80,8 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
           match.config.id,
           r.round,
         );
-        if (r.dossier?.winnerLabel) item.description = `Winner: ${r.dossier.winnerLabel}`;
+        if (r.dossier?.reviewReason) item.description = "Needs grades";
+        else if (r.dossier?.winnerLabel) item.description = `Winner: ${r.dossier.winnerLabel}`;
         return item;
       });
     }
@@ -200,6 +202,7 @@ class BattleArenaController {
     webview.html = arenaHtml(webview.cspSource, nonce, {
       battleCss: webview.asWebviewUri(vscode.Uri.joinPath(mediaDir, "battle.css")).toString(),
       arenaCss: webview.asWebviewUri(vscode.Uri.joinPath(mediaDir, "arena.css")).toString(),
+      exhibitionJs: webview.asWebviewUri(vscode.Uri.joinPath(mediaDir, "exhibition.js")).toString(),
       arenaJs: webview.asWebviewUri(vscode.Uri.joinPath(mediaDir, "arena.js")).toString(),
     });
 
@@ -300,6 +303,31 @@ class BattleArenaController {
 
       if (type === "selectMatch" && typeof msg.matchId === "string") {
         this.orchestrator.setActiveMatch(msg.matchId);
+        return;
+      }
+
+      if (type === "openEntry" && typeof msg.matchId === "string" && typeof msg.slotId === "string") {
+        const match = this.orchestrator.getMatch(msg.matchId);
+        const round = match?.rounds.find(r => r.round === msg.round);
+        const content = round?.fighters[msg.slotId]?.submission;
+        if (match?.bout && round?.dossier && typeof content === "string") {
+          // Never derive a host file path, language or command from an entry.
+          const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
+          await vscode.window.showTextDocument(doc, { preview: false, viewColumn: vscode.ViewColumn.Beside });
+        }
+        return;
+      }
+
+      if (type === "prepareRematch" && typeof msg.matchId === "string" && !this.vmTask) {
+        const previous = this.orchestrator.getMatch(msg.matchId);
+        if (!previous?.bout) return;
+        // Reuse the recorded starting text. Never take a path from a webview or
+        // silently substitute a newer version of the file from the workspace.
+        this.source = previous.bout.kind === "code" && previous.config.baseCommit
+          ? { file: previous.bout.fileName, commit: previous.config.baseCommit, text: previous.bout.initial }
+          : undefined;
+        this.postSnapshot(true);
+        void this.panel?.webview.postMessage({ type: "loadRematch", matchId: previous.config.id });
         return;
       }
 

@@ -98,7 +98,10 @@ export interface CombatEvent {
   passed?: number;
   stance?: number;
   formula?: string;
-  edits?: { slotId: string; formula?: string; passed?: number; progress: number }[];
+  edits?: { slotId: string; formula?: string; revision?: number; passed?: number; progress: number; points?: number }[];
+  points?: number;
+  recovery?: boolean;
+  state?: FighterRoundStatus;
   id: string;
   t: number;
   slotId: string;
@@ -126,6 +129,7 @@ export interface RuleViolation {
 }
 
 export interface CrossTerritoryHit {
+  sequence?: number;
   id: string;
   t: number;
   suspectSlotId?: string;
@@ -158,6 +162,9 @@ export interface FighterRoundState {
   blocks?: number;
   repairs?: number;
   submitted?: boolean;
+  authored?: boolean;
+  needsRepair?: boolean;
+  points?: number;
   slotId: string;
   label: string;
   provider: ProviderId;
@@ -226,6 +233,7 @@ export interface RoundScore {
 }
 
 export interface RoundDossier {
+  reviewReason?: string;
   round: number;
   judgedAt: number;
   judgeMode: JudgeMode;
@@ -260,6 +268,7 @@ export interface MatchMemory {
 }
 
 export interface CommsMessage {
+  sequence?: number;
   t: number;
   author: string;
   text: string;
@@ -294,6 +303,7 @@ export interface MatchConfig {
 
 export interface RoundState {
   deadline?: number;
+  opening?: Record<string, { text: string; passed?: number; points?: number; progress: number }>;
   round: number;
   status: "staging" | "running" | "judging" | "completed" | "stopped";
   startedAt?: number;
@@ -334,6 +344,8 @@ export interface BoutRules {
   initial: string;
   judgeId?: string;
   completedTurn: number;
+  revisions?: string[];
+  replayTruncated?: boolean;
   message?: string;
 }
 

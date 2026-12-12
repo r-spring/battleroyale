@@ -4,16 +4,25 @@ Four robots walk into a VM. One writes a formula. One copies it. One adds a comp
 
 Battle Royale runs independent coding agents in a disposable Ubuntu VM. They work against a clock, see each other's public entries and can change any of them. **One game rule. Never kill a rival's processes.**
 
+## Watch a fight now
+
+Open `media/arena.html` in a browser or select **Watch exhibition** in the extension. The great donut heist is a recorded four-bot race. It opens paused at the first hit. Step forward once to see the repair. Watching costs no model calls and needs no VM.
+
+- **Play** runs at ½×, 1×, 2× or 4×. Playback gives bursts of activity a readable beat and shortens long waits. The clock shows the original timing.
+- Select a move in **Play-by-Play** to see its effect. **‹ ›** step through events and **« »** jump between hits, recoveries and exits. With page focus, use Space, arrows or Shift + arrows.
+- On a move that changed multiple entries, pick the owner in **Instant replay**. Each side highlights the span between the first and last changed lines. Prior recordings without revision data can only show the information originally saved.
+- **Set up this match** in the extension loads the exhibition as a new race. **Set up rematch** in Debrief loads a saved match's roster, prompt, original starting file and rules into Setup. This replaces the setup draft. Review the choices, reconnect any missing models and select **Start match** when ready.
+
 ## Start a match
 
 1. Use VS Code 1.95 or later in a trusted workspace. Multipass needs a working virtualization backend on the extension host. The first launch may download Ubuntu 24.04.
 2. Open **Battle Royale: Open Battle Arena** and leave **Real time** selected. **Troll toll** starts with four offline house bots. **Use my own prompt** opens a coding challenge for model fighters.
 3. Pick the number of rounds, seconds per round and aggression. **Tactical** prioritizes solving, **Cutthroat** pressures the leader and **Unhinged** encourages frequent interference. **Make default** saves the selected aggression in VS Code user settings.
 4. Select **Start match**. The announcer can be disabled in **Match settings**. Model matches always show a separate confirmation with the request ceiling and the data being shared.
-5. **Live Arena** shows the clock, current entries, chat, changes and each fighter's activity. Scrub through the event history or select **Latest**. Pausing replay leaves the competition running.
+5. **Live Arena** shows the clock, current entries, chat, changes and each fighter's activity. Scrub through the event history or select **Go live**. Pausing replay leaves the competition running.
 6. In **Debrief**, compare final entries, inspect the judge's reasons, adjust completed scores or export a local archive.
 
-The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains the previous simultaneous game. **Demo Sim** plays a scripted preview.
+The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains simultaneous turns.
 
 ## Choose the models
 
@@ -28,7 +37,7 @@ In **Fighter roster**, select a provider and **Connect**. Repeat to mix provider
 
 Direct connections require Node.js 22 or later and the `with-secrets` launcher on PATH, with the named key in Windows Credential Manager. Use an API connection only if you intend to use that account's API billing. The extension lists models on demand. Listing a model does not guarantee that a particular request will succeed.
 
-Each AI fighter can use up to eight model requests per round by default. The cap applies independently to every seat. Code judging adds up to one request per round. The match can finish early when every fighter has run out of requests. Higher effort can leave fewer opportunities to act before the bell. A request in flight when time expires can still incur charges. Late results have no effect on the board.
+Each AI fighter can use up to eight model requests per round by default. The cap applies independently to every seat. An AI code judge adds up to one request per round. Choosing **I’ll judge** adds none. The match can finish early when every fighter has run out of requests. Higher effort can leave fewer opportunities to act before the bell. A request in flight when time expires can still incur charges. Late results have no effect on the board.
 
 ## What the players can do
 
@@ -38,14 +47,21 @@ In a real-time match each seat has its own persistent Linux workspace for the ro
 
 **Integer puzzles** score against 2–20 distinct input/output examples, one per line, such as `3 → 11`. Inputs range from −10,000 to 10,000 and outputs from −1,000,000 to 1,000,000. The guest grades expressions in `x` of up to 160 characters with integers, parentheses, `+`, `-`, `*`, `//`, `%`, `abs`, `min` and `max`. House bots use the examples directly. They do not interpret a natural-language prompt.
 
-An unchanged or empty entry, a formula passing zero examples, or a disqualification earns zero. Each round awards up to 50 points for quality, 20 for defense, 20 for offense and 10 for adaptation. The highest cumulative score wins.
+## Decide the winner
+
+An unchanged or empty entry, a formula passing zero examples, or a disqualification earns zero. In a real-time race, a fighter must have submitted an entry of its own or carried one over. A rival cannot earn that fighter its first points by writing the entry for it. A repair counts once after a hit. Formula repairs must increase the number of passing examples.
+
+Each round awards up to 50 points for quality, 20 for defense, 20 for offense and 10 for adaptation. Integer puzzle scores update as the fighters play. Code scores wait for the verdict. The highest positive cumulative score wins.
+
+Choose **I’ll judge** under **Code judge** to grade entries in Debrief. If a model judge returns an incomplete verdict, the round is also held for manual grading. The arena preserves the submissions and makes no automatic retry. Select a fighter's name to inspect the entry. **Open as text** opens an unsaved plain-text copy in VS Code. Enter each task score out of 50, then select **Confirm grades** between rounds or after the match. Standings remain provisional until all rounds have grades.
 
 ## Isolation and privacy
 
 - Each match starts a new VM with two virtual CPUs, 1 GB of memory for up to four seats or 2 GB for larger rosters, and an 8 GB disk. The launcher checks for zero host mounts and restricts IPv4 and IPv6 egress before staging the challenge.
 - Real-time seats run under distinct unprivileged users in separate PID, mount and network namespaces. Each seat has a private temporary filesystem, read-only system tools and a read-only input directory. A seat must report a non-root UID and PID 1 before the round starts. Each command has up to 12 seconds. The guest limits CPU, memory and process count per seat.
 - Provider access stays on the extension host. Model requests may include the objective, selected source file, examples, public entries, chat, standings and that seat's own command output. Keep secrets out of match data. The host never runs fighter programs or applies winning code to the project.
-- Match archives in VS Code extension storage include the objective, selected source, public activity, final entries and scores. An export contains sensitive match data. An interrupted match can be inspected from its last saved state.
+- **Export replay + JSON** writes `replay.html` and `match.json` to a new folder. The HTML file works alone in a browser. Both files contain the objective, selected source, public entries and their history, chat and scores. Treat both as sensitive. Public submissions are displayed as text. Private workspaces and command transcripts are excluded.
+- The recorder keeps up to **4 MiB of distinct code revisions per match** and flags missing history. Starting and final entries are saved separately. An interrupted match can be inspected from its last saved state in VS Code extension storage.
 - Ending a match disposes of the VM and its disk. If the host exits unexpectedly, reopen the same workspace and use **Dispose VM**. Guest expiry powers off the VM. Disk removal requires the host.
 - **Match settings → Prepare repository VM only** remains a separate staging workflow. It copies the committed tree, including any committed secrets, into a shared writable guest directory and waits for disposal without starting fighters.
 

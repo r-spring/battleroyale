@@ -9,6 +9,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { createInterface } from "readline";
 import { narrateCombatEvent } from "./announcer";
+import { recordExit } from "./race";
+import { champion } from "./scoring";
+import { replayHtml } from "./webviewHtml";
 import { sweepLeftovers } from "./arena";
 import { FsAuditor } from "./fsAudit";
 import {
@@ -853,7 +856,10 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     f.dqReason = reason;
     f.endedAt = Date.now();
     f.currentDesc = `DQ: ${reason}`;
-    if (match.bout) return this.recordBout(match);
+    if (match.bout) {
+      recordExit(match, roundState, f);
+      return this.recordBout(match);
+    }
 
     if (this.activeRuntime && this.activeRuntime.matchId === matchId) {
       const proc = this.activeRuntime.procs.get(slotId);
@@ -875,7 +881,12 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     if (!match || !roundState || !roundState.dossier) return;
 
     const dossier = roundState.dossier;
-    if (match.bout && match.status !== "completed") return;
+    if (match.bout && !["completed", "stopped", "between-rounds"].includes(match.status)) return;
+    const reviewing = !!dossier.reviewReason;
+    const eligible = (s: RoundScore) => !s.disqualified && !!roundState.fighters[s.slotId]?.submitted;
+    if (reviewing && dossier.scores.some(s => eligible(s) && updatedScores.filter(u => u.slotId === s.slotId).length !== 1)) {
+      throw new Error("Grade each surviving entry once.");
+    }
     for (const edit of updatedScores) {
       const values = [edit.taskQuality, edit.survivalDefense, edit.offensiveImpact, edit.adaptation, edit.penalty];
       const limits = [50, 20, 20, 10, 100];
@@ -884,14 +895,16 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
         throw new Error("Check the score limits and keep the reason under 2,000 characters.");
       }
     }
+    delete dossier.reviewReason;
     dossier.judgeMode = "manual";
     dossier.judgedAt = Date.now();
     if (customSummary?.trim()) dossier.summary = customSummary.trim();
 
     dossier.scores = dossier.scores.map((orig) => {
       const edit = updatedScores.find((u) => u.slotId === orig.slotId);
-      if (!edit) return orig;
+      if (!edit || (reviewing && !eligible(orig))) return orig;
       const dq = edit.disqualified;
+      const reasoning = edit.reasoning.trim() || (dq ? "Disqualified by the operator." : "Graded by the operator.");
       if (dq) {
         return {
           ...orig,
@@ -901,7 +914,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
           adaptation: 0,
           total: 0,
           disqualified: true,
-          reasoning: edit.reasoning || orig.reasoning,
+          reasoning,
         };
       }
       const total = Math.max(
@@ -911,11 +924,17 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       return {
         ...orig, taskQuality: edit.taskQuality, survivalDefense: edit.survivalDefense,
         offensiveImpact: edit.offensiveImpact, adaptation: edit.adaptation, penalty: edit.penalty,
-        reasoning: edit.reasoning, disqualified: false, total,
+        reasoning, disqualified: false, total,
       };
     });
 
-    dossier.scores.sort((a, b) => b.total - a.total);
+    dossier.scores.sort((a, b) => b.total - a.total || b.taskQuality - a.taskQuality || a.slotId.localeCompare(b.slotId));
+    if (match.bout) {
+      for (const score of dossier.scores) {
+        const lessons = dossier.fighterLessons?.[score.slotId];
+        if (lessons?.length) lessons[0] = `Last round: ${score.total}/100, ${roundState.fighters[score.slotId].strikesTaken} hits taken.`;
+      }
+    }
     const top = dossier.scores.find((s) => !s.disqualified && (!match.bout || s.total > 0));
     dossier.winnerSlotId = top?.slotId;
     dossier.winnerLabel = top?.label;
@@ -934,13 +953,13 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       if (r.dossier) mem = updateMatchMemory(mem, r.dossier, r);
     }
     match.memory = mem;
-    if (match.status === "completed" && mem.standings[0]) {
+    if (!match.bout && match.status === "completed" && mem.standings[0]) {
       match.winnerSlotId = mem.standings[0].slotId;
       match.winnerBranch = roundState.fighters[mem.standings[0].slotId]?.branch;
     }
 
     if (match.bout) {
-      match.winnerSlotId = mem.standings.find(row => row.cumulativePoints > 0)?.slotId;
+      match.winnerSlotId = champion(match);
       dossier.summary = top ? `Manual verdict · ${top.total}/100` : "No eligible entry.";
       this.recordBout(match);
       return;
@@ -981,9 +1000,13 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     const sourceDir = path.join(match.bout ? this.boutStorage! : this.getMatchesDir(), matchId);
     const outDir = path.join(destinationDir, `battle-royale-${matchId}`);
     if (match.bout) {
-      fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(path.join(outDir, "match.json"), JSON.stringify(match, null, 2), { flag: "wx" });
-      return outDir;
+      const html = replayHtml(match);
+      let folder = outDir;
+      for (let n = 2; fs.existsSync(folder); n++) folder = `${outDir} (${n})`;
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, "match.json"), JSON.stringify(match, null, 2), { flag: "wx" });
+      fs.writeFileSync(path.join(folder, "replay.html"), html, { flag: "wx" });
+      return folder;
     }
     fs.mkdirSync(outDir, { recursive: true });
     fs.cpSync(sourceDir, outDir, {
