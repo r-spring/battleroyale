@@ -84,7 +84,7 @@ export function leftovers(
 export async function listProcesses(): Promise<Proc[]> {
   if (process.platform === "win32") {
     const ps =
-      "$ErrorActionPreference = 'SilentlyContinue'; @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = [string]$_.Name; command = [string]$_.CommandLine; started = $(if ($_.CreationDate) { [int64]($_.CreationDate.ToFileTimeUtc() / 10000) } else { $null }) } }) | ConvertTo-Json -Compress -Depth 2";
+      "$ErrorActionPreference = 'SilentlyContinue'; @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = [string]$_.Name; command = [string]$_.CommandLine; started = $(if ($_.CreationDate) { [int64]($_.CreationDate.ToFileTimeUtc() / 10000) } else { $null }) } }) | ConvertTo-Json -Compress -Depth 2";
     const out = await new Promise<string>((resolve, reject) =>
       execFile(
         programPath("powershell.exe"),

@@ -78,20 +78,28 @@ class Bot:
         rng = random.Random(f'{state["seed"]}:{SEAT}:{self.attempts}')
         rivals = [i for i in range(1, len(board) + 1) if i != SEAT and i not in state["out"]]
         rng.shuffle(rivals)
-        leader = max(rivals, key=lambda i: grade(board[i - 1], cases), default=None)
-        if grade(own, cases) > grade(self.best, cases):
+        scores = {}
+        def score_of(expr):
+            if expr not in scores:
+                scores[expr] = grade(expr, cases)
+            return scores[expr]
+        leader = max(rivals, key=lambda i: score_of(board[i - 1]), default=None)
+        own_score = score_of(own)
+        best_score = score_of(self.best)
+        if own_score > best_score:
             self.best = own
-        if grade(self.best, cases) > grade(own, cases):
+            best_score = own_score
+        if best_score > own_score:
             entry(SEAT).write_text(self.best)
             return "I kept the receipt."
-        if leader and persona == "spy-counterintel" and grade(board[leader - 1], cases) > grade(own, cases):
+        if leader and persona == "spy-counterintel" and score_of(board[leader - 1]) > own_score:
             self.best = board[leader - 1]
             entry(SEAT).write_text(self.best)
             return "Our solution, comrade."
-        if grade(own, cases) < len(cases):
+        if own_score < len(cases):
             depth = {"low": 1, "medium": self.attempts, "high": 2}[state["effort"]]
             proposal = propose(cases, depth, persona, rng)
-            if grade(proposal, cases) > grade(own, cases):
+            if score_of(proposal) > own_score:
                 self.best = proposal
                 entry(SEAT).write_text(proposal)
                 return rng.choice(["Ship it before it notices.", "No refunds.", "Behold. Maths."])
@@ -136,8 +144,11 @@ if __name__ == "__main__":
     modified = None
     inbox = Path("/inbox/request.json")
     idle = time.monotonic()
-    while time.monotonic() - idle < 660:
-        time.sleep(.04)
+    while True:
+        elapsed = time.monotonic() - idle
+        if elapsed >= 660:
+            break
+        time.sleep(.005 if elapsed < 1.5 else .05)
         try:
             stamp = inbox.stat().st_mtime_ns
             if stamp == modified:

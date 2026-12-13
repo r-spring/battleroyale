@@ -30,13 +30,32 @@ class MatchTreeItem extends vscode.TreeItem {
 class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeItem> {
   private readonly emitter = new vscode.EventEmitter<MatchTreeItem | undefined | void>();
   readonly onDidChangeTreeData = this.emitter.event;
+  private refreshTimer: NodeJS.Timeout | undefined;
 
   constructor(private readonly orchestrator: BattleRoyaleOrchestrator) {
-    orchestrator.on("change", () => this.refresh());
+    orchestrator.on("change", () => this.scheduleRefresh());
+  }
+
+  private scheduleRefresh(): void {
+    if (this.refreshTimer) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.emitter.fire();
+    }, 250);
+    this.refreshTimer.unref?.();
   }
 
   refresh(): void {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
     this.emitter.fire();
+  }
+
+  dispose(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.emitter.dispose();
   }
 
   getTreeItem(element: MatchTreeItem): vscode.TreeItem {
@@ -116,7 +135,9 @@ class BattleArenaController {
   private advance?: () => void;
   private liveId?: string;
   private readonly outputChannels = new Map<string, vscode.OutputChannel>();
-  private lastPostedJson = "";
+  private stateVersion = 1;
+  private lastPostedVersion = 0;
+  private sentRevisions: { matchId: string; count: number } = { matchId: "", count: 0 };
   private snapshotTimer: NodeJS.Timeout | undefined;
   private isRepo = false;
   private vmTask?: Promise<void>;
@@ -129,7 +150,10 @@ class BattleArenaController {
     private readonly workspaceRoot: string,
     private readonly orchestrator: BattleRoyaleOrchestrator,
   ) {
-    this.orchestrator.on("change", () => this.scheduleSnapshot());
+    this.orchestrator.on("change", () => {
+      this.stateVersion++;
+      this.scheduleSnapshot();
+    });
     this.orchestrator.on("log", (matchId: string, slotId: string, line: string) => {
       const key = `${matchId}:${slotId}`;
       const ch = this.outputChannels.get(key);
@@ -138,10 +162,14 @@ class BattleArenaController {
   }
 
   async initialize(): Promise<void> {
-    this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot);
-    await this.orchestrator.init();
+    const [repo] = await Promise.all([
+      vscode.workspace.workspaceFolders?.length ? isGitRepo(this.workspaceRoot) : Promise.resolve(false),
+      this.orchestrator.init(),
+    ]);
+    this.isRepo = repo;
     const previous = this.context.workspaceState.get<string>(this.leaseKey);
     if (previous) this.vmMessage = `Previous VM ${previous} needs disposal before preparing another arena.`;
+    this.stateVersion++;
   }
 
   async refreshCatalog(provider: "vscode" | "openai" | "anthropic" = "vscode"): Promise<void> {
@@ -209,7 +237,8 @@ class BattleArenaController {
     panel.onDidDispose(() => {
       if (this.panel === panel) {
         this.panel = undefined;
-        this.lastPostedJson = "";
+        this.lastPostedVersion = 0;
+        this.sentRevisions = { matchId: "", count: 0 };
       }
     });
 
@@ -218,6 +247,7 @@ class BattleArenaController {
     });
 
     this.panel = panel;
+    this.sentRevisions = { matchId: "", count: 0 };
     this.postSnapshot(true);
   }
 
@@ -237,9 +267,28 @@ class BattleArenaController {
 
   postSnapshot(force = false): void {
     if (!this.panel) return;
+    if (force) this.stateVersion++;
+    if (!force && this.stateVersion === this.lastPostedVersion) return;
     const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
     const allMatches = this.orchestrator.getAllMatches();
-    const activeMatch = this.orchestrator.getMatch();
+    const rawMatch = this.orchestrator.getMatch();
+    let activeMatch = rawMatch;
+    let revisionsDelta: { matchId: string; start: number; items: string[] } | undefined;
+    if (rawMatch?.bout?.revisions) {
+      const revs = rawMatch.bout.revisions;
+      if (this.sentRevisions.matchId === rawMatch.config.id && this.sentRevisions.count <= revs.length) {
+        const start = this.sentRevisions.count;
+        revisionsDelta = { matchId: rawMatch.config.id, start, items: start < revs.length ? revs.slice(start) : [] };
+        // Omit the already-transmitted append-only revision array (up to 4 MiB) from IPC.
+        const { revisions: _omitted, ...boutWithoutRevs } = rawMatch.bout;
+        activeMatch = { ...rawMatch, bout: boutWithoutRevs };
+        this.sentRevisions.count = revs.length;
+      } else {
+        this.sentRevisions = { matchId: rawMatch.config.id, count: revs.length };
+      }
+    } else if (this.sentRevisions.matchId) {
+      this.sentRevisions = { matchId: "", count: 0 };
+    }
     const snap: ArenaSnapshot = {
       workspaceRoot: this.workspaceRoot,
       arenaVm: {
@@ -276,10 +325,10 @@ class BattleArenaController {
       activeMatch,
     };
 
-    const json = JSON.stringify(snap);
-    if (!force && json === this.lastPostedJson) return;
-    this.lastPostedJson = json;
-    void this.panel.webview.postMessage({ type: "snapshot", snapshot: snap });
+    this.lastPostedVersion = this.stateVersion;
+    void this.panel.webview.postMessage(
+      revisionsDelta ? { type: "snapshot", snapshot: snap, revisionsDelta } : { type: "snapshot", snapshot: snap },
+    );
   }
 
   private async handleMessage(msg: Record<string, unknown>): Promise<void> {
@@ -287,6 +336,7 @@ class BattleArenaController {
     try {
       if (type === "ready") {
         this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot);
+        this.sentRevisions = { matchId: "", count: 0 };
         this.postSnapshot(true);
         return;
       }
@@ -561,10 +611,12 @@ class BattleArenaController {
   async shutdown(): Promise<void> {
     this.vmStop?.abort();
     await this.vmTask?.catch(() => {});
+    this.gateway.dispose();
   }
 
   dispose(): void {
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
+    this.gateway.dispose();
     this.panel?.dispose();
     for (const ch of this.outputChannels.values()) ch.dispose();
     this.outputChannels.clear();
@@ -587,6 +639,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     controller,
+    sidebarProvider,
     { dispose: () => void orchestrator.dispose() },
     vscode.window.registerTreeDataProvider("battleRoyale.matchesView", sidebarProvider),
     vscode.commands.registerCommand("battleRoyale.openArena", (matchId?: string) => {

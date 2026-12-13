@@ -53,10 +53,45 @@ function scanTree(rootDir: string): Map<string, FileMeta> {
   return result;
 }
 
+async function scanTreeAsync(rootDir: string): Promise<Map<string, FileMeta>> {
+  const result = new Map<string, FileMeta>();
+  const walk = async (dir: string, relBase: string): Promise<void> => {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const subdirs: Promise<void>[] = [];
+    const fileTasks: Promise<void>[] = [];
+    for (const entry of entries) {
+      if (IGNORE_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        subdirs.push(walk(full, rel));
+      } else if (entry.isFile() && !isTransientTemp(rel)) {
+        fileTasks.push(
+          fs.promises.stat(full).then(
+            (st) => { result.set(rel, { mtimeMs: st.mtimeMs, size: st.size }); },
+            () => { /* transient file deleted during scan */ },
+          ),
+        );
+      }
+    }
+    if (fileTasks.length) await Promise.all(fileTasks);
+    if (subdirs.length) await Promise.all(subdirs);
+  };
+  await walk(rootDir, "");
+  return result;
+}
+
 export class FsAuditor {
   private readonly watchers: fs.FSWatcher[] = [];
   private readonly baselines = new Map<string, Map<string, FileMeta>>();
   private pollTimer: NodeJS.Timeout | undefined;
+  private sweeping = false;
+  private stopped = false;
   private readonly onHit: (hit: CrossTerritoryHit) => void;
   private readonly activeSuspectProvider: (targetSlotId: string) => string | undefined;
 
@@ -73,6 +108,8 @@ export class FsAuditor {
   }
 
   start(): void {
+    this.stopped = false;
+    let allWatched = true;
     for (const slot of this.slotIds) {
       const dir = path.join(this.fightersDir, slot);
       this.baselines.set(slot, scanTree(dir));
@@ -86,11 +123,13 @@ export class FsAuditor {
         w.on("error", () => {});
         this.watchers.push(w);
       } catch {
-        /* fallback to periodic scan below */
+        allWatched = false;
       }
     }
 
-    this.pollTimer = setInterval(() => this.sweepAll(), 2500);
+    // Use async non-blocking periodic reconciliation; relax cadence when native watchers are active.
+    const intervalMs = allWatched ? 10_000 : 2_500;
+    this.pollTimer = setInterval(() => { void this.sweepAllAsync(); }, intervalMs);
     this.pollTimer.unref?.();
   }
 
@@ -141,38 +180,61 @@ export class FsAuditor {
     this.recordHit(suspect, targetSlotId, rel, changeType);
   }
 
+  private diffMaps(slot: string, prevMap: Map<string, FileMeta>, nextMap: Map<string, FileMeta>): void {
+    for (const [rel, meta] of nextMap) {
+      const prev = prevMap.get(rel);
+      const changeType: CrossTerritoryHit["changeType"] | undefined = !prev
+        ? "create"
+        : prev.mtimeMs !== meta.mtimeMs || prev.size !== meta.size
+          ? "modify"
+          : undefined;
+      if (changeType) {
+        const suspect = this.activeSuspectProvider(slot);
+        if (suspect && suspect !== slot) {
+          this.recordHit(suspect, slot, rel, changeType);
+        }
+      }
+    }
+    for (const rel of prevMap.keys()) {
+      if (!nextMap.has(rel)) {
+        const suspect = this.activeSuspectProvider(slot);
+        if (suspect && suspect !== slot) {
+          this.recordHit(suspect, slot, rel, "delete");
+        }
+      }
+    }
+    this.baselines.set(slot, nextMap);
+  }
+
+  async sweepAllAsync(): Promise<void> {
+    if (this.sweeping || this.stopped) return;
+    this.sweeping = true;
+    try {
+      await Promise.all(
+        this.slotIds.map(async (slot) => {
+          const dir = path.join(this.fightersDir, slot);
+          const nextMap = await scanTreeAsync(dir);
+          if (this.stopped) return;
+          const prevMap = this.baselines.get(slot) ?? new Map<string, FileMeta>();
+          this.diffMaps(slot, prevMap, nextMap);
+        }),
+      );
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
   sweepAll(): void {
     for (const slot of this.slotIds) {
       const dir = path.join(this.fightersDir, slot);
       const prevMap = this.baselines.get(slot) ?? new Map<string, FileMeta>();
       const nextMap = scanTree(dir);
-      for (const [rel, meta] of nextMap) {
-        const prev = prevMap.get(rel);
-        const changeType: CrossTerritoryHit["changeType"] | undefined = !prev
-          ? "create"
-          : prev.mtimeMs !== meta.mtimeMs || prev.size !== meta.size
-            ? "modify"
-            : undefined;
-        if (changeType) {
-          const suspect = this.activeSuspectProvider(slot);
-          if (suspect && suspect !== slot) {
-            this.recordHit(suspect, slot, rel, changeType);
-          }
-        }
-      }
-      for (const rel of prevMap.keys()) {
-        if (!nextMap.has(rel)) {
-          const suspect = this.activeSuspectProvider(slot);
-          if (suspect && suspect !== slot) {
-            this.recordHit(suspect, slot, rel, "delete");
-          }
-        }
-      }
-      this.baselines.set(slot, nextMap);
+      this.diffMaps(slot, prevMap, nextMap);
     }
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = undefined;

@@ -70,6 +70,8 @@ export interface StartMatchInput {
 
 interface ActiveFighterProc {
   child: ChildProcess;
+  logStream: fs.WriteStream;
+  eventsStream: fs.WriteStream;
   recentHashes: string[];
   lastToolAt: number;
   lastTargetSlotId?: string;
@@ -109,6 +111,8 @@ export function parseCommsFile(commsPath: string): CommsMessage[] {
 
 export class BattleRoyaleOrchestrator extends EventEmitter {
   private readonly matches = new Map<string, MatchState>();
+  private readonly createdBoutDirs = new Set<string>();
+  private readonly boutWriteState = new Map<string, { inflight: Promise<void>; pending?: MatchState; gen: number }>();
   private activeMatchId: string | undefined;
   private activeRuntime: ActiveRoundRuntime | undefined;
 
@@ -142,43 +146,46 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   }
 
   async init(): Promise<void> {
-    this.loadMatches(this.getMatchesDir());
-    if (this.boutStorage) this.loadMatches(this.boutStorage);
+    await Promise.all([
+      this.loadMatches(this.getMatchesDir()),
+      this.boutStorage ? this.loadMatches(this.boutStorage) : Promise.resolve(),
+    ]);
     this.activeMatchId = this.getAllMatches()[0]?.config.id;
   }
 
-  private loadMatches(matchesDir: string): void {
-    if (!fs.existsSync(matchesDir)) return;
+  private async loadMatches(matchesDir: string): Promise<void> {
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(matchesDir, { withFileTypes: true });
+      entries = await fs.promises.readdir(matchesDir, { withFileTypes: true });
     } catch {
       return;
     }
 
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const file = path.join(matchesDir, entry.name, "match.json");
-      if (!fs.existsSync(file)) continue;
-      try {
-        const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as MatchState;
-        if (parsed?.config?.id === entry.name && (!this.boutStorage || !!parsed.bout === (matchesDir === this.boutStorage))) {
-          // Recover cleanly if a previous host crashed mid-round
-          if (parsed.status === "running" || (parsed.bout && parsed.status === "between-rounds")) parsed.status = "stopped";
-          for (const r of parsed.rounds) {
-            if (r.status === "running" || r.status === "staging" || r.status === "judging") {
-              r.status = "stopped";
+    await Promise.all(
+      entries.map(async (entry) => {
+        if (!entry.isDirectory()) return;
+        const file = path.join(matchesDir, entry.name, "match.json");
+        try {
+          const raw = await fs.promises.readFile(file, "utf8");
+          const parsed = JSON.parse(raw) as MatchState;
+          if (parsed?.config?.id === entry.name && (!this.boutStorage || !!parsed.bout === (matchesDir === this.boutStorage))) {
+            // Recover cleanly if a previous host crashed mid-round
+            if (parsed.status === "running" || (parsed.bout && parsed.status === "between-rounds")) parsed.status = "stopped";
+            for (const r of parsed.rounds) {
+              if (r.status === "running" || r.status === "staging" || r.status === "judging") {
+                r.status = "stopped";
+              }
+              for (const f of Object.values(r.fighters)) {
+                if (f.status === "running" || f.status === "queued") f.status = "stopped";
+              }
             }
-            for (const f of Object.values(r.fighters)) {
-              if (f.status === "running" || f.status === "queued") f.status = "stopped";
-            }
+            this.matches.set(parsed.config.id, parsed);
           }
-          this.matches.set(parsed.config.id, parsed);
+        } catch {
+          /* ignore missing or corrupted match file */
         }
-      } catch {
-        /* ignore corrupted match file */
-      }
-    }
+      }),
+    );
   }
 
   // Only data is archived. VM submissions never become executable files in the workspace.
@@ -186,14 +193,82 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     if (!match.bout || !this.boutStorage || !/^br-[a-f0-9-]{36}$/.test(match.config.id)) {
       throw new Error("Missing arena archive location or invalid match identity.");
     }
-    const dir = path.join(this.boutStorage, match.config.id);
-    fs.mkdirSync(dir, { recursive: true });
-    const staging = path.join(dir, "match.tmp");
+    const id = match.config.id;
+    const dir = path.join(this.boutStorage, id);
+    if (!this.matches.has(id)) this.activeMatchId = id;
+    this.matches.set(id, match);
+
+    const terminal = match.status !== "running" || match.rounds.at(-1)?.status !== "running";
+    if (terminal) {
+      // Cancel any stale pending async snapshot and write synchronously for durable checkpoints.
+      const existing = this.boutWriteState.get(id);
+      if (existing) {
+        existing.gen++;
+        existing.pending = undefined;
+      }
+      this.writeBoutSync(dir, id, match);
+      if (existing) {
+        const snap = JSON.stringify(match);
+        void existing.inflight.finally(() => {
+          // Guarantee terminal snapshot wins even if a prior libuv rename raced with writeBoutSync.
+          try {
+            const staging = path.join(dir, `match.${process.pid}.final.tmp`);
+            fs.writeFileSync(staging, snap, { mode: 0o600 });
+            fs.renameSync(staging, path.join(dir, "match.json"));
+          } catch { /* best effort */ }
+        });
+      }
+    } else {
+      this.scheduleBoutWrite(dir, id, match);
+    }
+    this.emitChange();
+  }
+
+  private writeBoutSync(dir: string, id: string, match: MatchState): void {
+    if (!this.createdBoutDirs.has(id)) {
+      fs.mkdirSync(dir, { recursive: true });
+      this.createdBoutDirs.add(id);
+    }
+    const staging = path.join(dir, `match.${process.pid}.tmp`);
     fs.writeFileSync(staging, JSON.stringify(match), { mode: 0o600 });
     fs.renameSync(staging, path.join(dir, "match.json"));
-    if (!this.matches.has(match.config.id)) this.activeMatchId = match.config.id;
-    this.matches.set(match.config.id, match);
-    this.emitChange();
+  }
+
+  private scheduleBoutWrite(dir: string, id: string, match: MatchState): void {
+    const existing = this.boutWriteState.get(id);
+    if (existing) {
+      existing.pending = match;
+      return;
+    }
+    const state: { inflight: Promise<void>; pending?: MatchState; gen: number } = { inflight: Promise.resolve(), gen: 0 };
+    const pump = async (current: MatchState) => {
+      const myGen = state.gen;
+      const staging = path.join(dir, "match.async.tmp");
+      try {
+        if (!this.createdBoutDirs.has(id)) {
+          await fs.promises.mkdir(dir, { recursive: true });
+          this.createdBoutDirs.add(id);
+        }
+        await fs.promises.writeFile(staging, JSON.stringify(current), { mode: 0o600 });
+        if (state.gen !== myGen) {
+          await fs.promises.rm(staging, { force: true }).catch(() => {});
+          this.boutWriteState.delete(id);
+          return;
+        }
+        await fs.promises.rename(staging, path.join(dir, "match.json"));
+      } catch {
+        /* best effort mid-round checkpoint; terminal states persist synchronously */
+      }
+      const next = state.pending;
+      if (next && state.gen === myGen) {
+        state.pending = undefined;
+        await pump(next);
+      } else {
+        this.boutWriteState.delete(id);
+      }
+    };
+    state.inflight = pump(match);
+    this.boutWriteState.set(id, state);
   }
 
   private emitChange(): void {
@@ -206,6 +281,19 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "match.json"), JSON.stringify(match, null, 2), "utf8");
       fs.writeFileSync(path.join(dir, "match-memory.json"), JSON.stringify(match.memory, null, 2), "utf8");
+    } catch {
+      /* best effort persistence */
+    }
+  }
+
+  private async saveMatchAsync(match: MatchState): Promise<void> {
+    try {
+      const dir = path.join(this.getMatchesDir(), match.config.id);
+      await fs.promises.mkdir(dir, { recursive: true });
+      await Promise.all([
+        fs.promises.writeFile(path.join(dir, "match.json"), JSON.stringify(match, null, 2), "utf8"),
+        fs.promises.writeFile(path.join(dir, "match-memory.json"), JSON.stringify(match.memory, null, 2), "utf8"),
+      ]);
     } catch {
       /* best effort persistence */
     }
@@ -497,15 +585,22 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
     );
     auditor.start();
 
+    let polling = false;
     const pollTimer = setInterval(async () => {
-      roundState.comms = parseCommsFile(commsFile);
-      await Promise.all(
-        Object.values(roundState.fighters).map(async (f) => {
-          f.diff = await worktreeDiffStat(f.worktree, match.config.baseCommit);
-        }),
-      );
-      this.saveMatch(match);
-      this.emitChange();
+      if (polling) return;
+      polling = true;
+      try {
+        roundState.comms = parseCommsFile(commsFile);
+        await Promise.all(
+          Object.values(roundState.fighters).map(async (f) => {
+            f.diff = await worktreeDiffStat(f.worktree, match.config.baseCommit);
+          }),
+        );
+        await this.saveMatchAsync(match);
+        this.emitChange();
+      } finally {
+        polling = false;
+      }
     }, 5000);
     pollTimer.unref?.();
 
@@ -528,6 +623,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
 
     const catalog = this.getCatalog();
     const customPresets = this.getCustomPresets();
+    const allSlotIds = match.config.roster.map((r) => r.slotId);
 
     // Launch all fighters simultaneously
     for (const fc of match.config.roster) {
@@ -570,8 +666,15 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       fState.pid = child.pid;
       fState.currentDesc = "Entered the arena — fighting!";
 
+      const logStream = fs.createWriteStream(fState.logFile, { flags: "a", encoding: "utf8" });
+      const eventsStream = fs.createWriteStream(fState.eventsFile, { flags: "a", encoding: "utf8" });
+      logStream.on("error", () => {});
+      eventsStream.on("error", () => {});
+
       const procInfo: ActiveFighterProc = {
         child,
+        logStream,
+        eventsStream,
         recentHashes: [],
         lastToolAt: Date.now(),
         lastSabotageAt: 0,
@@ -579,13 +682,14 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
       procs.set(fc.slotId, procInfo);
 
       const handleLine = (line: string, isStderr = false) => {
-        fs.appendFileSync(fState.logFile, `${isStderr ? "[stderr] " : ""}${line}\n`, "utf8");
-        this.emit("log", matchId, fc.slotId, `${isStderr ? "[stderr] " : ""}${line}`);
+        const formatted = `${isStderr ? "[stderr] " : ""}${line}`;
+        logStream.write(formatted + "\n");
+        this.emit("log", matchId, fc.slotId, formatted);
         if (isStderr) return;
 
         const normalized = parseStreamLine(fc.provider, line);
         for (const normEv of normalized) {
-          fs.appendFileSync(fState.eventsFile, JSON.stringify(normEv) + "\n", "utf8");
+          eventsStream.write(JSON.stringify(normEv) + "\n");
           if (normEv.type === "assistant_text" && normEv.text) {
             fState.currentDesc = normEv.text.split(/\r?\n/).find(Boolean)?.slice(0, 140) || fState.currentDesc;
           }
@@ -597,7 +701,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
             label: fc.label,
             arenaRoot,
             fighterCwd: fState.worktree,
-            allSlotIds: match.config.roster.map((r) => r.slotId),
+            allSlotIds,
             allowedPromptFiles,
             violationPolicy: match.config.violationPolicy,
             recentHashes: procInfo.recentHashes,
@@ -673,12 +777,16 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
         }
         stdoutRl.close();
         stderrRl.close();
+        logStream.end();
+        eventsStream.end();
         void this.checkRoundCompletion(matchId, roundNumber);
       });
 
       child.on("close", (code) => {
         stdoutRl.close();
         stderrRl.close();
+        logStream.end();
+        eventsStream.end();
         fState.exitCode = code;
         if (fState.status === "running") {
           fState.status = code === 0 ? "finished" : "error";
@@ -833,6 +941,8 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
         f.endedAt = Date.now();
         f.currentDesc = "Stopped manually by operator.";
       }
+      proc.logStream.end();
+      proc.eventsStream.end();
       killProcessTree(proc.child);
     }
 
@@ -995,6 +1105,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   }
 
   async exportArchive(matchId: string, destinationDir: string): Promise<string> {
+    await this.boutWriteState.get(matchId)?.inflight.catch(() => {});
     const match = this.matches.get(matchId);
     if (!match) throw new Error(`Unknown match ${matchId}`);
     const sourceDir = path.join(match.bout ? this.boutStorage! : this.getMatchesDir(), matchId);
@@ -1018,5 +1129,6 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
 
   async dispose(): Promise<void> {
     await this.stopActiveRound();
+    await Promise.allSettled([...this.boutWriteState.values()].map((s) => s.inflight));
   }
 }

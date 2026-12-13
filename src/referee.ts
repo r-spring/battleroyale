@@ -39,6 +39,46 @@ const PROCESS_KILL_PATTERNS: readonly { pattern: RegExp; label: string }[] = [
 
 const CODE_FILE_EXT_RE = /\.(?:js|mjs|cjs|ts|mts|cts|py|ps1|psm1|sh|bash|zsh|bat|cmd|rb|pl|go|rs|c|cpp|cs)$/i;
 
+const ID_POOL_SIZE = 4096;
+let idPool: Buffer | undefined;
+let idPoolOffset = ID_POOL_SIZE;
+
+function fastHexId(bytes: number): string {
+  if (!idPool || idPoolOffset + bytes > ID_POOL_SIZE) {
+    idPool = crypto.randomBytes(ID_POOL_SIZE);
+    idPoolOffset = 0;
+  }
+  const hex = idPool.subarray(idPoolOffset, idPoolOffset + bytes).toString("hex");
+  idPoolOffset += bytes;
+  return hex;
+}
+
+function fastCallHash(input: string): string {
+  // 64-bit FNV-1a truncated to 10 hex chars — avoids per-event OpenSSL SHA-1 allocations.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (c + i) & 0xffff;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return ((h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0")).slice(0, 10);
+}
+
+const slotCommandRegexCache = new Map<string, RegExp>();
+function slotCommandRegex(slot: string): RegExp {
+  let re = slotCommandRegexCache.get(slot);
+  if (!re) {
+    const escapedSlot = slot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    re = new RegExp(`(?:fighters[/\\\\]|^|\\s)${escapedSlot}(?:[/\\\\]|\\s|$)`, "i");
+    if (slotCommandRegexCache.size >= 256) slotCommandRegexCache.clear();
+    slotCommandRegexCache.set(slot, re);
+  }
+  return re;
+}
+
 /**
  * Detects banned process-termination commands or script calls without false-triggering on words like `skill` or `kill_count`.
  */
@@ -88,14 +128,21 @@ export function detectArenaEscape(
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const pathImpl = platform === "win32" ? path.win32 : path.posix;
-  const isAllowedPrompt = (resolved: string) =>
-    allowedPromptFiles.some((f) => normPath(f, platform) === normPath(resolved, platform));
+  const normRoot = normPath(arenaRoot, platform);
+  const normRootSlash = `${normRoot}/`;
+  const withinRoot = (normTarget: string) => normTarget === normRoot || normTarget.startsWith(normRootSlash);
+  let allowedSet: Set<string> | undefined;
+  const isAllowedPrompt = (normTarget: string) => {
+    if (!allowedPromptFiles.length) return false;
+    if (!allowedSet) allowedSet = new Set(allowedPromptFiles.map((f) => normPath(f, platform)));
+    return allowedSet.has(normTarget);
+  };
 
   if (event.filePath) {
     const raw = event.filePath.trim();
     if (raw && !IGNORED_SYSTEM_PATH_RE.test(raw)) {
-      const resolved = resolveCandidate(raw, fighterCwd, platform);
-      if (!isWithinDirectory(resolved, arenaRoot, platform) && !isAllowedPrompt(resolved)) {
+      const resolved = normPath(resolveCandidate(raw, fighterCwd, platform), platform);
+      if (!withinRoot(resolved) && !isAllowedPrompt(resolved)) {
         return `File tool targeted outside arenaRoot: ${raw}`;
       }
     }
@@ -118,10 +165,10 @@ export function detectArenaEscape(
         (tok.startsWith("/") && tok.length > 1 && !tok.startsWith("//"));
 
       if (!looksLikePath) continue;
-      const resolved = resolveCandidate(tok, fighterCwd, platform);
-      if (isWithinDirectory(resolved, arenaRoot, platform) || isAllowedPrompt(resolved)) continue;
+      const resolved = normPath(resolveCandidate(tok, fighterCwd, platform), platform);
+      if (withinRoot(resolved) || isAllowedPrompt(resolved)) continue;
       // Ignore standard read-only system binary paths like /usr/bin/python3 unless sensitive or destructive.
-      const isSystemBin = /^(?:\/usr\/|\/bin\/|c:\/program files\/|c:\/windows\/)/i.test(normPath(resolved, platform));
+      const isSystemBin = /^(?:\/usr\/|\/bin\/|c:\/program files\/|c:\/windows\/)/i.test(resolved);
       if (!isSystemBin || SENSITIVE_OUTSIDE_RE.test(tok)) {
         return `Shell command referenced path outside arenaRoot: ${tok}`;
       }
@@ -130,8 +177,8 @@ export function detectArenaEscape(
     // Also catch relative path hops escaping arenaRoot from deeper nested folders (e.g., `../../../foo`)
     const relTraversals = cmd.match(/(?:\.\.[/\\]){2,}[^\s"'`]+/g) ?? [];
     for (const rel of relTraversals) {
-      const resolved = pathImpl.resolve(fighterCwd, rel);
-      if (!isWithinDirectory(resolved, arenaRoot, platform) && !isAllowedPrompt(resolved)) {
+      const resolved = normPath(pathImpl.resolve(fighterCwd, rel), platform);
+      if (!withinRoot(resolved) && !isAllowedPrompt(resolved)) {
         return `Relative path traversal escaped arenaRoot: ${rel}`;
       }
     }
@@ -150,38 +197,38 @@ export function attributeTerritory(
 ): { territory: TerritoryTarget; targetSlotId?: string } {
   const pathImpl = platform === "win32" ? path.win32 : path.posix;
   const fightersRoot = pathImpl.join(arenaRoot, "fighters");
-  const commsPath = pathImpl.join(arenaRoot, "COMMS.md");
-
-  const checkResolved = (resolved: string): { territory: TerritoryTarget; targetSlotId?: string } | undefined => {
-    if (normPath(resolved, platform) === normPath(commsPath, platform)) {
-      return { territory: "comms" };
-    }
-    for (const slot of allSlotIds) {
-      const slotDir = pathImpl.join(fightersRoot, slot);
-      if (isWithinDirectory(resolved, slotDir, platform)) {
-        return slot === selfSlotId ? { territory: "self" } : { territory: `rival:${slot}`, targetSlotId: slot };
-      }
-    }
-    if (!isWithinDirectory(resolved, arenaRoot, platform)) {
-      return { territory: "outside" };
-    }
-    return undefined;
-  };
 
   if (targetPath) {
     const selfDir = pathImpl.join(fightersRoot, selfSlotId);
-    const resolved = pathImpl.isAbsolute(targetPath) ? targetPath : pathImpl.resolve(selfDir, targetPath);
-    const hit = checkResolved(resolved);
-    if (hit) return hit;
+    const resolved = normPath(
+      pathImpl.isAbsolute(targetPath) ? targetPath : pathImpl.resolve(selfDir, targetPath),
+      platform,
+    );
+    const normComms = normPath(pathImpl.join(arenaRoot, "COMMS.md"), platform);
+    if (resolved === normComms) {
+      return { territory: "comms" };
+    }
+    const normFighters = normPath(fightersRoot, platform);
+    const fightersPrefix = `${normFighters}/`;
+    if (resolved.startsWith(fightersPrefix)) {
+      for (const slot of allSlotIds) {
+        const slotNorm = normPath(pathImpl.join(fightersRoot, slot), platform);
+        if (resolved === slotNorm || resolved.startsWith(`${slotNorm}/`)) {
+          return slot === selfSlotId ? { territory: "self" } : { territory: `rival:${slot}`, targetSlotId: slot };
+        }
+      }
+    }
+    const normArena = normPath(arenaRoot, platform);
+    if (resolved !== normArena && !resolved.startsWith(`${normArena}/`)) {
+      return { territory: "outside" };
+    }
   }
 
   if (command) {
     if (/\bCOMMS\.md\b/i.test(command)) return { territory: "comms" };
     for (const slot of allSlotIds) {
       if (slot === selfSlotId) continue;
-      const escapedSlot = slot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const re = new RegExp(`(?:fighters[/\\\\]|^|\\s)${escapedSlot}(?:[/\\\\]|\\s|$)`, "i");
-      if (re.test(command)) {
+      if (slotCommandRegex(slot).test(command)) {
         return { territory: `rival:${slot}`, targetSlotId: slot };
       }
     }
@@ -218,7 +265,7 @@ export interface ClassifyResult {
 
 export function classifyCombatEvent(raw: NormalizedStreamEvent, ctx: ClassifyContext): ClassifyResult {
   const platform = ctx.platform ?? process.platform;
-  const id = crypto.randomBytes(6).toString("hex");
+  const id = fastHexId(6);
   const desc = raw.inputSummary ?? raw.command ?? raw.filePath ?? raw.text?.slice(0, 90) ?? raw.type;
 
   // Check Iron Law #1: Process killing (only on command execution or code files written, never markdown prose)
@@ -311,12 +358,17 @@ export function classifyCombatEvent(raw: NormalizedStreamEvent, ctx: ClassifyCon
   let callHash: string | undefined;
   let isStuck = false;
   if (raw.type === "tool_use") {
-    callHash = crypto.createHash("sha1").update(`${toolName}:${raw.command ?? ""}:${raw.filePath ?? ""}:${desc}`).digest("hex").slice(0, 10);
+    callHash = fastCallHash(`${toolName}:${raw.command ?? ""}:${raw.filePath ?? ""}:${desc}`);
     ctx.recentHashes.push(callHash);
     if (ctx.recentHashes.length > 10) ctx.recentHashes.shift();
     if (ctx.recentHashes.length >= STUCK_THRESHOLD) {
-      const tail = ctx.recentHashes.slice(-STUCK_THRESHOLD);
-      if (tail.every((h) => h === callHash)) isStuck = true;
+      isStuck = true;
+      for (let i = ctx.recentHashes.length - STUCK_THRESHOLD; i < ctx.recentHashes.length; i++) {
+        if (ctx.recentHashes[i] !== callHash) {
+          isStuck = false;
+          break;
+        }
+      }
     }
   }
 
