@@ -394,7 +394,11 @@ export interface ArenaSnapshot {
   sourceFile?: string;
   accounts: ArenaAccount[];
   connecting: boolean;
-  arenaVm: { message: string; busy: boolean; name?: string; matchId?: string };
+  arenaVm: {
+    tournament?: boolean;
+    message: string; busy: boolean; name?: string; matchId?: string;
+    available: boolean; standby: "idle" | "warming" | "ready";
+  };
   workspaceRoot: string;
   isGitRepo: boolean;
   settings: BattleSettingsSnapshot;

@@ -35,9 +35,13 @@ test("find current CLI accounts and publish only their listed models", {
   const gateway = new ModelGateway();
   try {
     const defaults = gateway.accounts.filter(a => a.id === a.provider);
-    await Promise.all(defaults.map(a => gateway.refresh(a.id, () => {})));
+    await Promise.all(gateway.accounts.map(a => gateway.refresh(a.id, () => {})));
     const models = gateway.catalog();
-    for (const account of defaults) t.diagnostic(account.name + " · " + account.state + " · " + account.detail);
+    for (const account of gateway.accounts) {
+      t.diagnostic([account.provider, account.id === account.provider ? "default" : "profile", account.state,
+        account.detail, account.identity ? "identity reported" : "no identity", (account.quotas?.length ?? 0) + " quota windows"].join(" · "));
+      if (account.state === "ready") assert.ok(models.some(m => m.accountId === account.id));
+    }
     assert.equal(new Set(models.map(m => m.id)).size, models.length);
     for (const account of defaults) {
       assert.equal(account.state, "ready", account.name);

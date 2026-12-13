@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CLIS, cliCommand, requestReply, runCli } from "./cliBridge";
+import { CLIS, cliCommand, grokPlan, requestReply, runCli } from "./cliBridge";
 import { discoverClaudeStatus, discoverCodexStatus, parseAgyModelsOutput, parseGrokModelsOutput } from "./providers";
 import type { ArenaAccount, ArenaModel, ArenaProvider, ProviderModelInfo, Quota, ReplyStats } from "./types";
 
@@ -60,7 +60,9 @@ async function discover(provider: ArenaProvider, signal: AbortSignal, home?: str
     account.identity = check.output.match(/[\w.+-]+@[\w.-]+\.[a-z]+/i)?.[0];
     const readQuota = async () => {
       try {
-        const usage = await runCli(provider, ["usage", "--json"], AbortSignal.any([signal, AbortSignal.timeout(6000)]), "", undefined, false, home);
+        const timeout = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+        if (provider === "grok") return quotas(provider, await grokPlan(timeout, home));
+        const usage = await runCli(provider, ["usage", "--json"], timeout, "", undefined, false, home);
         return usage.code === 0 ? quotas(provider, JSON.parse(usage.output)) : [];
       } catch { return []; } // Optional metadata must never block a working login.
     };

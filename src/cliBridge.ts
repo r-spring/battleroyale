@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { codexShellEnv, findProgram, programCommand } from "./program";
 import { killProcessTree, sanitizeChildEnv } from "./providers";
 import type { ArenaProvider, ReplyStats } from "./types";
@@ -34,6 +35,39 @@ export function cliCommand(provider: ArenaProvider, args: string[], home?: strin
   const file = findProgram(CLIS[provider].bin, env, process.platform, true);
   if (!file) return;
   return { ...programCommand(file, args, env), env };
+}
+
+// Ask the Grok CLI for the same plan data as /usage without opening a conversation.
+// The standalone usage command requires a running background service.
+export async function grokPlan(signal: AbortSignal, home?: string): Promise<unknown> {
+  const cmd = cliCommand("grok", ["agent", "stdio"], home);
+  if (!cmd || signal.aborted) return;
+  const child = spawn(cmd.file, cmd.args, {
+    cwd: tmpdir(), env: cmd.env, windowsHide: true, windowsVerbatimArguments: cmd.verbatim,
+    detached: process.platform !== "win32",
+  });
+  const lines = createInterface({ input: child.stdout });
+  child.stderr.resume();
+  const close = () => lines.close();
+  child.on("error", close);
+  child.stdin.on("error", close);
+  signal.addEventListener("abort", close, { once: true });
+  const send = (id: number, method: string, params: unknown) =>
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  try {
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "battle-royale", version: "1" } });
+    for await (const line of lines) {
+      const message = JSON.parse(line);
+      if (message.error) return;
+      if (message.id === 1 && message.result?.protocolVersion === 1) send(2, "_x.ai/billing", {});
+      if (message.id === 2) return message.result?.config;
+    }
+  } finally {
+    signal.removeEventListener("abort", close);
+    lines.close();
+    child.stdin.end();
+    killProcessTree(child);
+  }
 }
 
 // Do not relay raw stderr, login output, prompts or spawn errors to the arena.

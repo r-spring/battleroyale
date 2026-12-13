@@ -15,6 +15,8 @@ Open `media/arena.html` in a browser or select **Watch exhibition** in the exten
 
 ## Start a match
 
+For a first game, open **Battle Royale: New Match** and select **Quick match · 30s**. Four house bots play one round of **Troll toll** with your chosen aggression. This uses Multipass, makes no model requests and keeps your setup draft. The 30 seconds are playing time.
+
 1. Use VS Code 1.95 or later in a trusted workspace. Multipass needs a working virtualization backend on the extension host. The first launch may download Ubuntu 24.04.
 2. Open **Battle Royale: Open Battle Arena** and leave **Real time** selected. **Troll toll** starts with four offline house bots. **Use my own prompt** opens a coding challenge for model fighters.
 3. Pick the number of rounds, seconds per round and aggression. **Tactical** prioritizes solving, **Cutthroat** pressures the leader and **Unhinged** encourages frequent interference. **Make default** saves the selected aggression in VS Code user settings.
@@ -22,13 +24,15 @@ Open `media/arena.html` in a browser or select **Watch exhibition** in the exten
 5. **Live Arena** shows the clock, current entries, chat, changes and each fighter's activity. Scrub through the event history or select **Go live**. Pausing replay leaves the competition running.
 6. In **Debrief**, compare final entries, inspect the judge's reasons, adjust completed scores or export a local archive.
 
-The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains simultaneous turns.
+The bar at the top of Setup shows the next action if **Start match** is unavailable. It also shows the request ceiling once the match is ready. Select **Use house bots** on an integer puzzle to replace saved model choices in this draft. Returning to Setup from the exhibition leaves the recording and keeps the draft.
+
+The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. If the rounds alone would use the whole limit, Setup offers to extend it. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains simultaneous turns.
 
 ## Choose the models
 
 1. In **Fighter roster → CLI accounts**, select **Find accounts**. This checks the four CLIs on the VS Code extension host and lists their models without starting a match. House bots can play integer puzzles offline without this step.
 2. Select **Sign in** beside any provider you want to add. Finish the provider’s sign-in in the terminal or browser. The roster refreshes when the login terminal closes. If a CLI is missing, put it on PATH on the extension host and restart VS Code.
-3. Select **Fill seats** for one model per connected provider, or choose each fighter’s model and effort yourself. Fill seats replaces house bots in order with the first listed model from each unused CLI. Review the picks before starting. Code challenges also need a judge. Choose a connected model or **I’ll judge**.
+3. Select **Fill seats** or choose each fighter’s model and effort yourself. The button fills house seats with the first listed model from each unused account. For code challenges it cycles through available accounts until all seats have a model. Each seat counts separately toward usage, even when it uses the same model. Check the picks before starting. Code challenges default to **I’ll judge**. Choose a connected judge to automate grading.
 4. **Save roster** remembers fighter choices in this workspace. After reopening VS Code, use **Find accounts** to reconnect. Older rosters using direct API or VS Code models need new model selections.
 
 | Provider | CLI on PATH | Sign-in choices |
@@ -38,11 +42,26 @@ The default clock runs for 90 seconds per round, over three rounds. **Match sett
 | Grok | `grok` | Grok CLI login |
 | Antigravity | `agy` | Antigravity CLI login |
 
-Each CLI uses one active account. Signing in can change that account for other uses of the CLI. After an external account change, select **Refresh all** before playing. Keep the same account active throughout a match. The Codex key prompt is masked and passes the key directly to the Codex login command over standard input. Credentials stay under CLI management and are excluded from rosters and replays.
+For a fast coding challenge, select **Quick model battle**, choose 2–12 connected models, enter a prompt and review the request limit. You get one 90-second tactical round with up to three requests per fighter. Grade the results in Debrief. Your setup draft and selected file stay out of this match.
+
+**+ Account** creates a separate Claude, Codex or Grok profile. Give it a short name, complete sign-in, then choose its models alongside the default account. The arena recognizes profile directories in `~/.claude-accounts`, `~/.codex-accounts` and `~/.grok-accounts`. Sign-in, discovery and requests use the selected profile’s CLI configuration directory. Antigravity uses its active Google account.
+
+Expand an account to view remaining quota and reset times when the CLI reports them. **Refresh all** updates these readings. A missing reading means the limit is unknown. Signing into the default account also affects other uses of that CLI. Keep the same accounts active throughout a match. The masked Codex key prompt passes the key to Codex login over standard input. Profile names and sign-in addresses stay out of exported match data unless you include them in fighter names or match content.
 
 Each turn launches the selected CLI on the extension host in a new temporary directory. Grok reads a temporary prompt file. The other CLIs read standard input. The arena requests a text reply with host tool restrictions and passes submitted scripts to the guest. CLI settings, integrations and provider-side history still follow the installed CLI. Use trusted installations and keep secrets out of match data.
 
 Each AI fighter can make up to eight CLI requests per round by default. The cap applies independently to every seat. An AI code judge adds up to one request per round. Choosing **I’ll judge** adds none. CLI startup counts against the clock. Provider billing and internal requests can vary. A listed model may still decline a request or run out of quota. A request in flight when time expires can still incur charges. Late results have no effect on the board.
+
+## Run a tournament
+
+Set up a roster and challenge, expand **Tournament** below the roster, then select **Review tournament**. Confirm the full request ceiling once. Each pairing uses the same challenge, settings and starting file in a fresh VM. **Stop tournament** cancels the current match and the remaining schedule. Completed matches keep their own replays.
+
+- **Knockout bracket** advances the winner of each pairing. Early byes go to the first fighters in roster order. If neither fighter scores, the bracket stops.
+- **Round robin** plays each pair once. Wins rank first, followed by cumulative points. Fighters tied on both share first place.
+
+For manual judging or an incomplete model verdict, confirm all outstanding grades in Debrief to continue. Select a tournament match in Debrief to see its standings and jump between pairings. Score changes update rankings. They do not replay earlier pairings or reseed a running bracket.
+
+**Model rankings** combines completed, fully graded VM matches in this workspace. Two seats with the same displayed model count as two appearances. Average reply time includes CLI startup. The metered count shows how many fighter replies reported token totals. Older recordings may lack these measurements.
 
 ## What the players can do
 
@@ -72,7 +91,9 @@ Choose **I’ll judge** under **Code judge** to grade entries in Debrief. If a m
 
 ## Development
 
-The optional account check in `test/cliAccounts.test.js` requires all four CLIs signed in and `BATTLE_ROYALE_CLI_CHECK=1`. It checks login status and model catalogs without submitting prompts.
+With Playwright and its Chromium available, set `BATTLE_ROYALE_UI_CHECK=1` and run `node --test test/setup.test.js` to exercise the setup webview using simulated extension messages. It runs without VS Code, Multipass or model accounts.
+
+The optional account check in `test/cliAccounts.test.js` requires all four CLIs signed in and `BATTLE_ROYALE_CLI_CHECK=1`. It checks login status, quota and model catalogs without submitting prompts. The separate `test/liveCliBattle.test.js` requires Multipass and explicit opt-in via `BATTLE_ROYALE_LIVE_CLI=1`. It spends up to one request per named CLI. Set `BATTLE_ROYALE_ONLY_CLI` to `claude`, `codex`, `grok` or `antigravity` for just that fighter against a house bot.
 
 The focused VM checks in `test/race.test.js`, `test/bout.test.js` and `test/disposableVm.test.js` require Multipass, the extension's JavaScript output and explicit opt-in via `BATTLE_ROYALE_VM_TEST=1`. The race fixture uses two scripted model replies per AI seat and one autonomous house bot. It requires no API key.
 
