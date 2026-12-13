@@ -405,6 +405,12 @@ textarea:focus-visible {
 .cli-row > div { flex: 1; }
 .cli-row .muted { display: block; }
 #fill-seats { border-color: var(--codex-neon); }
+.cli-row details { margin-top: 3px; font-size: var(--fs-small); }
+.cli-row summary, .series-options summary { cursor: pointer; }
+.series-options { margin-top: var(--s3); padding-top: var(--s2); border-top: 1px solid var(--line); }
+.series-options summary { font-weight: 650; margin-bottom: var(--s2); }
+#series-games { margin-top: var(--s2); flex-wrap: wrap; }
+#series-games button { font-size: var(--fs-small); }
 #entries { margin: var(--s4) 0; }
 #entry-code { max-height: 300px; }
 .entry-line { display: block; margin-top: var(--s2); color: var(--text); }

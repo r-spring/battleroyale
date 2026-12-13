@@ -226,7 +226,7 @@ export function parseCodexModelsList(rawList: unknown[]): ProviderModelInfo[] {
   return [...visible, ...hidden];
 }
 
-export async function discoverClaudeStatus(timeoutMs = 15_000): Promise<ProviderStatus> {
+export async function discoverClaudeStatus(timeoutMs = 15_000, env = sanitizeChildEnv()): Promise<ProviderStatus> {
   const binaryPath = findProgram("claude", process.env, process.platform, true);
   const accounts = discoverClaudeAccounts();
   const fallbackModels: ProviderModelInfo[] = Object.entries(CLAUDE_FALLBACK_IDS).map(([shortName, id]) => ({
@@ -242,7 +242,6 @@ export async function discoverClaudeStatus(timeoutMs = 15_000): Promise<Provider
   try {
     const models = await new Promise<ProviderModelInfo[]>((resolve, reject) => {
       // Use the same CLI profile for login, discovery and requests.
-      const env = sanitizeChildEnv();
       const cmd = programCommand(
         "claude",
         ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode",
@@ -308,8 +307,8 @@ export async function discoverClaudeStatus(timeoutMs = 15_000): Promise<Provider
   }
 }
 
-export async function discoverCodexStatus(timeoutMs = 15_000): Promise<ProviderStatus> {
-  const env = codexShellEnv(sanitizeChildEnv());
+export async function discoverCodexStatus(timeoutMs = 15_000, env = codexShellEnv(sanitizeChildEnv()),
+  details?: { identity?: string; limits?: unknown }): Promise<ProviderStatus> {
   const binaryPath = findProgram("codex", env, process.platform, true);
   const fallbackModels: ProviderModelInfo[] = [
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
@@ -386,6 +385,11 @@ export async function discoverCodexStatus(timeoutMs = 15_000): Promise<ProviderS
       (async () => {
         await request("initialize", { clientInfo: { name: "battle-royale", version: "0.1.0" }, capabilities: {} });
         child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
+        if (details) {
+          const account = (await request("account/read", {}).catch(() => undefined))?.account as { email?: unknown } | undefined;
+          if (typeof account?.email === "string") details.identity = account.email;
+          details.limits = (await request("account/rateLimits/read", {}).catch(() => undefined))?.rateLimits;
+        }
         const all: unknown[] = [];
         let cursor: string | undefined;
         for (let page = 0; page < 20; page++) {

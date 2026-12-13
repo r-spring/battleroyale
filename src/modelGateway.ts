@@ -1,8 +1,14 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { CLIS, cliCommand, requestReply, runCli } from "./cliBridge";
 import { discoverClaudeStatus, discoverCodexStatus, parseAgyModelsOutput, parseGrokModelsOutput } from "./providers";
-import type { ArenaAccount, ArenaModel, ArenaProvider, ProviderModelInfo } from "./types";
+import type { ArenaAccount, ArenaModel, ArenaProvider, ProviderModelInfo, Quota, ReplyStats } from "./types";
 
 interface Discovery {
+  identity?: string;
+  quotas?: Quota[];
   billing: string;
   models: ProviderModelInfo[];
 }
@@ -14,28 +20,66 @@ const statusArgs = {
   antigravity: ["login", "--status"],
 };
 
-async function discover(provider: ArenaProvider, signal: AbortSignal): Promise<Discovery | undefined> {
-  const check = await runCli(provider, statusArgs[provider], signal, "", undefined, provider !== "claude");
+export function quotas(provider: ArenaProvider, raw: unknown): Quota[] {
+  const result: Quota[] = [];
+  const add = (label: string, percent: number, reset?: number) => {
+    if (Number.isFinite(percent) && percent >= 0 && percent <= 100)
+      result.push({ label, remaining: Math.round(percent * 10) / 10, reset: Number.isFinite(reset) ? reset : undefined });
+  };
+  if (provider === "codex") {
+    const windows = raw as Record<string, { usedPercent: number; windowDurationMins: number; resetsAt?: number }>;
+    for (const w of [windows?.primary, windows?.secondary]) {
+      if (typeof w?.usedPercent !== "number") continue;
+      const mins = w.windowDurationMins;
+      add(mins === 10080 ? "Weekly" : mins ? mins / 60 + "h" : "Plan", 100 - w.usedPercent,
+        w.resetsAt ? w.resetsAt * 1000 : undefined);
+    }
+  } else if (provider === "antigravity") {
+    type Group = { name: string; buckets: { remaining_fraction: number; window: string; reset_time: string }[] };
+    const data = raw as { command?: { data?: { groups?: Group[] } } };
+    for (const group of data?.command?.data?.groups ?? []) {
+      for (const b of group.buckets) if (typeof b.remaining_fraction === "number")
+        add(group.name + " · " + b.window, b.remaining_fraction * 100, Date.parse(b.reset_time));
+    }
+  } else if (provider === "grok") {
+    const data = raw as { creditUsagePercent?: number; currentPeriod?: { end?: string } };
+    if (typeof data?.creditUsagePercent === "number") add("Plan", 100 - data.creditUsagePercent, Date.parse(data.currentPeriod?.end ?? ""));
+  }
+  return result;
+}
+
+async function discover(provider: ArenaProvider, signal: AbortSignal, home?: string): Promise<Discovery | undefined> {
+  const check = await runCli(provider, statusArgs[provider], signal, "", undefined, provider !== "claude", home);
   if (check.code !== 0) {
     if (check.code === 1 && (provider === "antigravity" || /not (?:logged|signed) in|login required|please (?:sign|log) in/i.test(check.output))) return;
     if (provider === "claude" && check.code === 1 && JSON.parse(check.output).loggedIn === false) return;
     throw new Error("Status unavailable");
   }
-  if (provider === "grok") {
+  const account: { identity?: string; limits?: unknown } = {};
+  if (provider === "grok" || provider === "antigravity") {
+    account.identity = check.output.match(/[\w.+-]+@[\w.-]+\.[a-z]+/i)?.[0];
+    const readQuota = async () => {
+      try {
+        const usage = await runCli(provider, ["usage", "--json"], AbortSignal.any([signal, AbortSignal.timeout(6000)]), "", undefined, false, home);
+        return usage.code === 0 ? quotas(provider, JSON.parse(usage.output)) : [];
+      } catch { return []; } // Optional metadata must never block a working login.
+    };
+    if (provider === "antigravity") {
+      const [list, limits] = await Promise.all([runCli(provider, ["models"], signal), readQuota()]);
+      if (list.code !== 0) throw new Error("Model list unavailable");
+      return { billing: "Signed in", identity: account.identity, quotas: limits, models: parseAgyModelsOutput(list.output) };
+    }
     if (/not (?:logged in|signed in|authenticated)|logged out|login required/i.test(check.output)) return;
     if (!/logged in|signed in|authenticated|api key/i.test(check.output)) throw new Error("Unknown Grok login status");
-    return { billing: /api key/i.test(check.output) ? "API key" : "Signed in", models: parseGrokModelsOutput(check.output) };
-  }
-  if (provider === "antigravity") {
-    const list = await runCli(provider, ["models"], signal);
-    if (list.code !== 0) throw new Error("Model list unavailable");
-    return { billing: "Signed in", models: parseAgyModelsOutput(list.output) };
+    return { billing: /api key/i.test(check.output) ? "API key" : "Signed in", identity: account.identity,
+      quotas: await readQuota(), models: parseGrokModelsOutput(check.output) };
   }
   let billing = "Signed in";
   if (provider === "claude") {
     const auth = JSON.parse(check.output);
     if (auth.loggedIn === false) return;
     if (auth.loggedIn !== true) throw new Error("Unknown Claude login status");
+    if (typeof auth.email === "string") account.identity = auth.email;
     if (auth.authMethod === "claude.ai") billing = "Claude.ai";
     else if (/api.?key|console/i.test(auth.authMethod)) billing = "API";
   } else {
@@ -44,33 +88,69 @@ async function discover(provider: ArenaProvider, signal: AbortSignal): Promise<D
     if (/api key/i.test(check.output)) billing = "API key";
     else if (/chatgpt/i.test(check.output)) billing = "ChatGPT";
   }
-  const list = provider === "claude" ? await discoverClaudeStatus() : await discoverCodexStatus();
+  const env = cliCommand(provider, [], home)!.env;
+  const list = provider === "claude" ? await discoverClaudeStatus(15000, env) : await discoverCodexStatus(15000, env, account);
   // The older tournament catalog supplies examples on failure. Never offer those for a paid match.
   if (!list.available || list.error) throw new Error("Model list unavailable");
-  return { billing, models: list.models };
+  return { billing, identity: account.identity, quotas: quotas(provider, account.limits), models: list.models };
 }
 
 const providers = Object.keys(CLIS) as ArenaProvider[];
 const busy = (a: ArenaAccount) => a.state === "checking" || a.state === "signingIn";
 
 export class ModelGateway {
-  private readonly entries = new Map<ArenaProvider, Discovery>();
+  private readonly entries = new Map<string, Discovery>();
+  private readonly homes = new Map<string, string>();
   private readonly lifetime = new AbortController();
   readonly accounts: ArenaAccount[] = providers.map(provider => ({
-    provider, name: CLIS[provider].name, state: "unchecked", detail: "Not checked",
+    id: provider, provider, name: CLIS[provider].name, state: "unchecked", detail: "Not checked",
   }));
+
+  constructor() {
+    for (const p of providers) {
+      if (p === "antigravity") continue;
+      try {
+        for (const entry of readdirSync(this.root(p), { withFileTypes: true })) {
+          if (entry.isDirectory() && !entry.name.startsWith(".")) this.register(p, entry.name);
+        }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.accounts.find(a => a.provider === p)!.detail = "Cannot read additional profiles";
+      }
+    }
+  }
+
+  private root(provider: ArenaProvider) { return join(homedir(), "." + provider + "-accounts"); }
+
+  private register(provider: ArenaProvider, label: string) {
+    const id = provider + "@" + createHash("sha256").update(label).digest("hex").slice(0, 16);
+    this.homes.set(id, join(this.root(provider), label));
+    this.accounts.push({ id, provider, name: CLIS[provider].name + " · " + label, state: "unchecked", detail: "Not checked" });
+    return id;
+  }
+
+  addProfile(provider: ArenaProvider, label: string) {
+    if (provider === "antigravity" || !/^[a-zA-Z0-9][\w -]{0,31}$/.test(label)) throw new Error("Invalid CLI profile.");
+    mkdirSync(this.root(provider), { recursive: true, mode: 0o700 });
+    try { mkdirSync(join(this.root(provider), label), { mode: 0o700 }); }
+    catch { throw new Error("Choose a new profile name. That folder already exists or is unavailable."); }
+    return this.register(provider, label);
+  }
 
   get connecting(): boolean { return this.accounts.some(busy); }
 
-  async refresh(provider: ArenaProvider, changed: () => void, login?: () => Promise<void>) {
-    const account = this.accounts.find(a => a.provider === provider)!;
-    if (busy(account) || this.lifetime.signal.aborted) return;
+  async refresh(id: string, changed: () => void, login?: (home?: string) => Promise<void>) {
+    const account = this.accounts.find(a => a.id === id);
+    if (!account || busy(account) || this.lifetime.signal.aborted) return;
+    const { provider } = account;
+    const home = this.homes.get(id);
     const update = (state: ArenaAccount["state"], detail: string) => {
       account.state = state;
       account.detail = detail;
       changed();
     };
-    this.entries.delete(provider);
+    this.entries.delete(id);
+    account.identity = undefined;
+    account.quotas = undefined;
     if (!cliCommand(provider, [])) {
       update("missing", "Install " + CLIS[provider].bin + " on PATH, then restart VS Code.");
       return;
@@ -78,10 +158,10 @@ export class ModelGateway {
     try {
       if (login) {
         update("signingIn", "Finish sign-in in VS Code");
-        await login();
+        await login(home);
       }
       update("checking", "Checking account…");
-      const data = await discover(provider, AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)]));
+      const data = await discover(provider, AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)]), home);
       if (!data) {
         update("signedOut", "Sign in to choose models");
         return;
@@ -91,7 +171,9 @@ export class ModelGateway {
         update("error", "No models listed. Refresh or switch accounts.");
         return;
       }
-      this.entries.set(provider, data);
+      this.entries.set(id, data);
+      account.identity = data.identity;
+      account.quotas = data.quotas;
       const n = data.models.length;
       update("ready", data.billing + " · " + n + (n === 1 ? " model" : " models"));
     } catch {
@@ -100,21 +182,22 @@ export class ModelGateway {
   }
 
   catalog(showAccount = false): ArenaModel[] {
-    return providers.flatMap(provider => (this.entries.get(provider)?.models ?? []).map(model => ({
-      provider, id: "cli:" + provider + ":" + model.id,
-      name: CLIS[provider].name + " · " + model.label + (showAccount ? " (" + this.entries.get(provider)!.billing + ")" : ""),
+    return this.accounts.flatMap(({ id, provider, name }) => (this.entries.get(id)?.models ?? []).map(model => ({
+      provider, accountId: id, id: "cli:" + id + ":" + model.id,
+      pickerName: name + " · " + model.label,
+      name: showAccount ? name + " · " + model.label + " (" + this.entries.get(id)!.billing + ")" : CLIS[provider].name + " · " + model.label,
       efforts: model.efforts,
     })));
   }
 
-  async ask(id: string, prompt: string, signal: AbortSignal, effort = ""): Promise<string> {
+  async ask(id: string, prompt: string, signal: AbortSignal, effort = "", stats?: ReplyStats): Promise<string> {
     signal.throwIfAborted();
-    const provider = providers.find(p => id.startsWith("cli:" + p + ":"));
-    const model = provider && this.entries.get(provider)?.models.find(m => "cli:" + provider + ":" + m.id === id);
-    if (!provider || !model) throw new Error("Model unavailable. Refresh CLI accounts.");
+    const account = this.accounts.find(a => id.startsWith("cli:" + a.id + ":"));
+    const model = account && this.entries.get(account.id)?.models.find(m => "cli:" + account.id + ":" + m.id === id);
+    if (!account || !model) throw new Error("Model unavailable. Refresh CLI accounts.");
     if (effort && !model.efforts.includes(effort)) throw new Error("Unsupported effort for this model.");
-    return requestReply(provider, model.id, effort, prompt,
-      AbortSignal.any([signal, this.lifetime.signal, AbortSignal.timeout(660_000)]));
+    return requestReply(account.provider, model.id, effort, prompt,
+      AbortSignal.any([signal, this.lifetime.signal, AbortSignal.timeout(660_000)]), this.homes.get(account.id), stats);
   }
 
   dispose(): void {

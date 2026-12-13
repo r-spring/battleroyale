@@ -9,6 +9,7 @@ import { currentHead, git, isGitRepo, repoTopLevel } from "./git";
 import { openLiveSeat, playGuestTurn, removeArenaVm, withDisposableVm } from "./disposableVm";
 import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutInput, type SourceEntry } from "./bout";
 import { ModelGateway } from "./modelGateway";
+import { rankings, runSchedule, seriesPlan, seriesResults, type Format, type Series } from "./competition";
 import { CLIS, cliCommand, isProvider, runCli } from "./cliBridge";
 import { BattleRoyaleOrchestrator } from "./tournament";
 import type { ArenaProvider, ArenaSnapshot, MatchState } from "./types";
@@ -144,6 +145,9 @@ class BattleArenaController {
   private snapshotTimer: NodeJS.Timeout | undefined;
   private isRepo = false;
   private vmTask?: Promise<void>;
+  private seriesStop?: AbortController;
+  private graded?: () => void;
+  private standings?: ReturnType<typeof rankings>;
   private vmStop?: AbortController;
   private vmMessage = "";
   private readonly leaseKey = "battleRoyale.disposableVm";
@@ -192,21 +196,21 @@ class BattleArenaController {
     }
   }
 
-  async refreshCatalog(provider?: ArenaProvider, signIn = false): Promise<void> {
-    if (this.vmTask) return;
-    const targets = this.gateway.accounts.filter(a => !provider || a.provider === provider);
-    await Promise.all(targets.map(a => this.gateway.refresh(a.provider, () => this.postSnapshot(true),
-      signIn ? () => this.login(a.provider) : undefined)));
+  async refreshCatalog(accountId?: string, signIn = false): Promise<void> {
+    if (this.vmTask || this.seriesStop) return;
+    const targets = this.gateway.accounts.filter(a => accountId === undefined || a.id === accountId);
+    await Promise.all(targets.map(a => this.gateway.refresh(a.id, () => this.postSnapshot(true),
+      signIn ? home => this.login(a.provider, home) : undefined)));
   }
 
-  private async login(provider: ArenaProvider): Promise<void> {
+  private async login(provider: ArenaProvider, home?: string): Promise<void> {
     const { name, login } = CLIS[provider];
     const args: string[] = [...login];
     if (provider === "claude" || provider === "codex") {
       const method = await vscode.window.showQuickPick(provider === "claude"
         ? ["Claude subscription", "Anthropic Console · API billing"]
         : ["ChatGPT subscription", "OpenAI API key · API billing"],
-        { title: `Sign in to ${name}`, placeHolder: "Changes the active account for this CLI" });
+        { title: `Sign in to ${name}`, placeHolder: home ? "Sign in to this profile" : "Changes the active account for this CLI" });
       if (!method) return;
       if (provider === "claude") args.push(method.startsWith("Anthropic") ? "--console" : "--claudeai");
       else if (method.startsWith("OpenAI")) {
@@ -215,13 +219,13 @@ class BattleArenaController {
           password: true, ignoreFocusOut: true,
         });
         if (!key?.trim()) return;
-        const result = await runCli("codex", ["login", "--with-api-key"], AbortSignal.timeout(30_000), key.trim() + "\n");
+        const result = await runCli("codex", ["login", "--with-api-key"], AbortSignal.timeout(30_000), key.trim() + "\n", undefined, false, home);
         if (result.code !== 0) throw new Error("Codex sign-in failed.");
         return;
       }
     }
     // An interactive, single-purpose terminal lets the CLI handle URLs and device codes.
-    const cmd = cliCommand(provider, args);
+    const cmd = cliCommand(provider, args, home);
     if (!cmd) throw new Error("CLI unavailable");
     const terminal = vscode.window.createTerminal({
       name: `Battle Royale · ${name} sign-in`, shellPath: cmd.file, shellArgs: cmd.verbatim ? cmd.args.join(" ") : cmd.args,
@@ -346,7 +350,7 @@ class BattleArenaController {
       workspaceRoot: this.workspaceRoot,
       arenaVm: {
         message: this.vmMessage,
-        busy: !!this.vmTask,
+        busy: !!this.vmTask || !!this.seriesStop,
         name: this.context.workspaceState.get<string>(this.leaseKey),
         matchId: this.liveId,
       },
@@ -354,6 +358,8 @@ class BattleArenaController {
       models: this.gateway.catalog(),
       sourceFile: this.source ? `${this.source.file} · ${this.source.commit.slice(0, 8)}` : undefined,
       accounts: this.gateway.accounts,
+      rankings: this.standings ??= rankings(allMatches),
+      series: activeMatch?.bout?.series ? seriesResults(allMatches, activeMatch.bout.series) : undefined,
       connecting: this.gateway.connecting,
       settings: {
         aggressionTier: cfg.get("aggressionTier", "unhinged"),
@@ -400,12 +406,26 @@ class BattleArenaController {
       }
 
       if (type === "refreshCatalog") {
-        if (msg.provider === undefined || isProvider(msg.provider)) await this.refreshCatalog(msg.provider);
+        if (msg.accountId === undefined || typeof msg.accountId === "string") await this.refreshCatalog(msg.accountId);
         return;
       }
 
-      if (type === "signIn" && isProvider(msg.provider)) {
-        await this.refreshCatalog(msg.provider, true);
+      if (type === "addAccount" && !this.vmTask && !this.seriesStop) {
+        const choice = await vscode.window.showQuickPick(
+          (["claude", "codex", "grok"] as const).map(provider => ({ provider, label: CLIS[provider].name })),
+          { title: "Add a separate CLI account", placeHolder: "Antigravity uses its active Google account" });
+        if (!choice || !isProvider(choice.provider)) return;
+        if (!cliCommand(choice.provider, [])) throw new Error("Install the selected CLI first.");
+        const label = await vscode.window.showInputBox({
+          title: "Name the " + choice.label + " profile", prompt: "A separate CLI folder will be created for this login.",
+          placeHolder: "Work", validateInput: name => /^[a-zA-Z0-9][\w -]{0,31}$/.test(name.trim()) ? undefined : "Use 1–32 letters, digits, spaces, hyphens or underscores. Start with a letter or digit.",
+        });
+        if (label && !this.vmTask && !this.seriesStop) await this.refreshCatalog(this.gateway.addProfile(choice.provider, label.trim()), true);
+        return;
+      }
+
+      if (type === "signIn" && typeof msg.accountId === "string") {
+        await this.refreshCatalog(msg.accountId, true);
         return;
       }
 
@@ -450,6 +470,11 @@ class BattleArenaController {
         return;
       }
 
+      if (type === "startSeries" && (msg.format === "league" || msg.format === "bracket") && msg.config && typeof msg.config === "object") {
+        await this.runSeries(msg.config as BoutInput, msg.format);
+        return;
+      }
+
       if ((type === "startMatch" || type === "prepareVm") && msg.config && typeof msg.config === "object") {
         await this.launch(msg.config as BoutInput, type === "prepareVm");
         return;
@@ -477,6 +502,8 @@ class BattleArenaController {
         Array.isArray(msg.scores)
       ) {
         this.orchestrator.overrideRoundScores(msg.matchId, msg.round, msg.scores);
+        this.standings = undefined;
+        this.graded?.();
         return;
       }
 
@@ -560,11 +587,69 @@ class BattleArenaController {
     }
   }
 
-  private async launch(config: BoutInput, prepareOnly: boolean): Promise<void> {
+  private async runSeries(config: BoutInput, format: Format): Promise<void> {
+    if (this.seriesStop || this.vmTask || this.gateway.connecting || this.context.workspaceState.get(this.leaseKey))
+      throw new Error("Finish account setup and close the active arena first.");
+    const source = this.source;
+    const full = createBout(config, this.gateway.catalog(), source);
+    const { games, budget } = seriesPlan(full, format);
+    const title = format === "league" ? "Round robin" : "Knockout";
+    const stop = this.seriesStop = new AbortController();
+    let game = 0;
+    try {
+      const names = new Set([...full.config.roster.map(f => f.model), full.bout!.judgeId]);
+      const providers = this.gateway.catalog(true).filter(m => names.has(m.id)).map(m => m.name);
+      const approved = await vscode.window.showInformationMessage(
+        `${title} · ${games} matches · up to ${budget} CLI requests`,
+        { modal: true, detail: [
+          `${full.config.roster.map(f => f.label).join(", ")}. Each pair plays ${config.rounds} round(s) in a fresh VM. Matches start automatically.`,
+          providers.length ? `${providers.join(", ")} will receive the task, examples, chat, entries${source && full.bout!.kind === "code" ? " and " + source.file + " at " + source.commit.slice(0, 8) : ""}. Keep active accounts unchanged. Provider usage may be billed.` : "",
+          config.seconds ? "Fighters can run unattended commands in their VM workspaces, see their output and edit both public entries." : "",
+        ].filter(Boolean).join("\n\n") }, "Start tournament");
+      if (approved !== "Start tournament" || stop.signal.aborted) return;
+      await runSchedule(format, config.roster.length, async (left, right) => {
+        stop.signal.throwIfAborted();
+        const roster = [config.roster[left], config.roster[right]];
+        const series = { format, id: full.config.id, game: ++game, count: games };
+        const label = `${title} ${game}/${games} · ${roster.map(f => f.label).join(" vs ")}`;
+        const result = await this.launch({ ...config, roster, title: label }, false, { series, source });
+        stop.signal.throwIfAborted();
+        if (!result || result.status !== "completed") throw new Error("Tournament stopped before the next match.");
+        if (result.rounds.some(r => r.dossier?.reviewReason)) {
+          this.vmMessage = "Tournament paused. Confirm outstanding grades in Debrief to continue.";
+          this.orchestrator.setActiveMatch(result.config.id);
+          this.postSnapshot(true);
+          await new Promise<void>(resolve => {
+            const finish = () => {
+              this.graded = undefined;
+              stop.signal.removeEventListener("abort", finish);
+              resolve();
+            };
+            this.graded = () => { if (!result.rounds.some(r => r.dossier?.reviewReason)) finish(); };
+            stop.signal.addEventListener("abort", finish, { once: true });
+          });
+          stop.signal.throwIfAborted();
+        }
+        const winner = result.config.roster.findIndex(f => f.slotId === result.winnerSlotId);
+        return winner < 0 ? undefined : [left, right][winner];
+      });
+      this.vmMessage = `${title} complete · ${games} matches. See Debrief for results.`;
+    } catch (error) {
+      this.vmMessage = stop.signal.aborted ? "Tournament stopped." : "Tournament halted. " + (error as Error).message;
+      if (!stop.signal.aborted) throw error;
+    } finally {
+      this.seriesStop = undefined;
+      this.postSnapshot(true);
+    }
+  }
+
+  private async launch(config: BoutInput, prepareOnly: boolean, fixture?: { series: Series; source?: SourceEntry }): Promise<MatchState | undefined> {
+    if (this.seriesStop && !fixture) throw new Error("Finish or stop the tournament first.");
     if (this.vmTask || this.context.workspaceState.get(this.leaseKey)) throw new Error("Close the current arena VM first.");
     if (this.gateway.connecting) throw new Error("Finish CLI sign-in and model discovery first.");
     if (prepareOnly && !this.isRepo) throw new Error("Open a Git repository to prepare its VM.");
-    const match = prepareOnly ? undefined : createBout(config, this.gateway.catalog(), this.source);
+    const match = prepareOnly ? undefined : createBout(config, this.gateway.catalog(), fixture ? fixture.source : this.source);
+    if (match?.bout && fixture) match.bout.series = fixture.series;
     const stop = new AbortController();
     this.vmStop = stop;
     const status = (message: string) => {
@@ -572,7 +657,7 @@ class BattleArenaController {
       this.postSnapshot(true);
     };
     const task = (async () => {
-      if (match && requestBudget(match)) {
+      if (!fixture && match && requestBudget(match)) {
         const models = new Set([...match.config.roster.map(f => f.model), match.bout!.judgeId]);
         const names = this.gateway.catalog(true).filter(m => models.has(m.id)).map(m => m.name).join(", ");
         const file = match.config.baseCommit ? ` and ${match.bout!.fileName} at ${match.config.baseCommit.slice(0, 8)}` : "";
@@ -605,10 +690,13 @@ class BattleArenaController {
           }
           status(`Arena ready · ${config.roster.length} fighters · ${minutes} min limit`);
           await playBout(match, {
-            signal: stop.signal, publish: state => this.orchestrator.recordBout(state),
+            signal: stop.signal, publish: state => {
+              if (state.status === "completed") this.standings = undefined;
+              this.orchestrator.recordBout(state);
+            },
             play: (packet, signal) => playGuestTurn(name, packet, signal),
             openSeat: (seat, signal) => openLiveSeat(name, seat, signal),
-            ask: (id, prompt, signal, effort) => this.gateway.ask(id, prompt, signal, effort),
+            ask: (...args) => this.gateway.ask(...args),
             nextRound: () => new Promise<void>((resolve, reject) => {
               const cancel = () => reject(stop.signal.reason);
               this.advance = () => {
@@ -645,13 +733,15 @@ class BattleArenaController {
       this.vmStop = undefined;
       this.liveId = undefined;
       this.postSnapshot(true);
-      if (this.panel && !this.context.workspaceState.get<string>(this.leaseKey)) {
+      if (this.panel && !fixture && !this.context.workspaceState.get<string>(this.leaseKey)) {
         this.vmPool.warm();
       }
     }
+    return match;
   }
 
   async stopVm(): Promise<void> {
+    this.seriesStop?.abort();
     if (this.vmTask) {
       this.vmStop?.abort(new Error("Match stopped by operator."));
       this.vmMessage = "Stopping the match and disposing of the VM…";
@@ -671,6 +761,7 @@ class BattleArenaController {
   }
 
   async shutdown(): Promise<void> {
+    this.seriesStop?.abort();
     this.vmStop?.abort();
     await Promise.allSettled([
       this.vmTask?.catch(() => {}),

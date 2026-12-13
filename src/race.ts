@@ -179,8 +179,12 @@ export async function race(match: MatchState, round: RoundState, services: BoutS
               files: fighters.map((f, n) => ({ seat: n + 1, name: f.label, entry: f.submission, passed: f.casesPassed, status: f.status })),
               feedback, chat: round.comms.slice(-12), standings: match.memory.standings,
             };
-            const reply = await services.ask(model!, brief(index + 1) + "\nBoard: " + JSON.stringify(context), signal, effort);
+            const stats = { ms: 0 };
+            const started = Date.now();
+            const reply = await services.ask(model!, brief(index + 1) + "\nBoard: " + JSON.stringify(context), signal, effort, stats);
             if (!active()) break;
+            stats.ms = Date.now() - started;
+            ((rules.replies ??= {})[actor.slotId] ??= []).push(stats);
             ({ script, say } = readDecision(reply));
           }
           actor.activity = "In the arena";

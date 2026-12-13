@@ -132,11 +132,12 @@
             <div class="model-strip">
               <strong>CLI accounts</strong>
               <span id="catalog-chips" class="muted" role="status"></span>
+              <button type="button" id="add-account">+ Account</button>
               <button type="button" id="refresh-catalog">Find accounts</button>
             </div>
             <div id="cli-list"></div>
             <div class="model-strip">
-              <span class="muted">Each CLI uses its active account. Sign-in also applies outside the arena.</span>
+              <span class="muted">Default sign-in also applies outside the arena. Add a separate Claude, Codex or Grok account to play both.</span>
               <button type="button" id="fill-seats" hidden>Fill seats</button>
             </div>
           </section>
@@ -145,6 +146,17 @@
             <button type="button" id="save-defaults">Save roster</button>
             <span class="muted">Choose a model and effort for each fighter.</span>
           </div>
+          <details class="series-options">
+            <summary>Tournament</summary>
+            <div class="model-strip">
+              <select id="series-format" aria-label="Tournament format">
+                <option value="bracket">Knockout bracket</option>
+                <option value="league">Round robin</option>
+              </select>
+              <button type="button" id="series-start">Review tournament</button>
+            </div>
+            <p class="muted" id="series-estimate"></p>
+          </details>
         </section>
       </div>
     </section>
@@ -246,6 +258,11 @@
 
     <!-- TAB 3: DEBRIEF & EVOLUTION -->
     <section id="tab-debrief" class="tab-panel" data-tab-panel="debrief" hidden>
+      <section class="panel-card" id="series-results" hidden>
+        <div class="panel-head"><h2 id="series-title">Tournament standings</h2></div>
+        <div class="table-wrap" id="series-table"></div>
+        <div id="series-games" class="toolbar-actions"></div>
+      </section>
       <div class="panel-card">
         <div class="panel-head">
           <h2>Round results</h2>
@@ -273,6 +290,12 @@
         <p id="grade-note" role="status" hidden></p>
         <div id="scoreboard-wrap" class="table-wrap"></div>
       </div>
+
+      <section class="panel-card" id="model-rankings" hidden>
+        <div class="panel-head"><h2>Model rankings</h2><span class="muted">Completed, graded matches in this workspace</span></div>
+        <div class="table-wrap" id="rankings-table"></div>
+        <p class="muted">One appearance per seat. Reply time includes CLI startup. Tokens cover reported replies only. Judges are excluded.</p>
+      </section>
 
       <div class="debrief-grid">
         <div class="panel-card">

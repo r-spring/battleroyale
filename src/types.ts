@@ -335,6 +335,8 @@ export interface MatchState {
 }
 
 export interface BoutRules {
+  series?: { id: string; format: "bracket" | "league"; game: number; count: number };
+  replies?: Record<string, ReplyStats[]>;
   kind: "formula" | "code";
   seconds?: number;
   requests?: number;
@@ -351,7 +353,13 @@ export interface BoutRules {
 
 export type ArenaProvider = Extract<ProviderId, "claude" | "codex" | "grok" | "antigravity">;
 
+export interface ReplyStats { ms: number; tokens?: number }
+export interface Quota { label: string; remaining: number; reset?: number }
+
 export interface ArenaAccount {
+  id: string;
+  identity?: string;
+  quotas?: Quota[];
   provider: ArenaProvider;
   name: string;
   state: "unchecked" | "missing" | "checking" | "signingIn" | "signedOut" | "error" | "ready";
@@ -359,6 +367,8 @@ export interface ArenaAccount {
 }
 
 export interface ArenaModel {
+  accountId?: string;
+  pickerName?: string;
   provider?: ArenaProvider;
   id: string;
   name: string;
@@ -378,6 +388,8 @@ export interface BattleSettingsSnapshot {
 }
 
 export interface ArenaSnapshot {
+  rankings: ReturnType<typeof import("./competition").rankings>;
+  series?: ReturnType<typeof import("./competition").seriesResults>;
   models: ArenaModel[];
   sourceFile?: string;
   accounts: ArenaAccount[];

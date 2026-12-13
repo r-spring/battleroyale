@@ -30,6 +30,8 @@
   const liveClock = document.getElementById("live-clock");
   const cliList = document.getElementById("cli-list");
   const fillSeats = document.getElementById("fill-seats");
+  const seriesFormat = document.getElementById("series-format");
+  const seriesStart = document.getElementById("series-start");
   const judgeEffort = document.getElementById("judge-effort");
   const customTask = document.getElementById("custom-task");
   const saveAggression = document.getElementById("save-aggression");
@@ -304,20 +306,21 @@
   }
 
   function modelOptions() {
-    return snapshot.models.map(m => [m.id, m.name]);
+    return snapshot.models.map(m => [m.id, m.pickerName || m.name]);
   }
 
   function renderAccounts(busy) {
     const accounts = snapshot.accounts || [];
     const ready = accounts.filter(a => a.state === "ready").length;
     const checked = accounts.some(a => a.state !== "unchecked");
-    catalogChips.textContent = checked ? `${ready} of 4 ready · ${snapshot.models.length} models` : "Already signed in? Find your models.";
+    catalogChips.textContent = checked ? `${ready} of ${accounts.length} ready · ${snapshot.models.length} models` : "Already signed in? Find your models.";
+    document.getElementById("add-account").disabled = busy || !!snapshot.connecting;
     refreshCatalogBtn.textContent = snapshot.connecting ? "Connecting…" : checked ? "Refresh all" : "Find accounts";
     refreshCatalogBtn.disabled = busy || !!snapshot.connecting;
     const key = JSON.stringify([accounts, busy]);
     if (cliList.dataset.rendered === key) return;
     cliList.dataset.rendered = key;
-    cliList.replaceChildren(...accounts.map(({ provider, name, state, detail }) => {
+    cliList.replaceChildren(...accounts.map(({ id, provider, name, state, detail, identity, quotas }) => {
       const row = document.createElement("div");
       row.className = "cli-row";
       row.dataset.provider = provider;
@@ -329,13 +332,27 @@
       status.className = "muted";
       status.textContent = detail;
       info.append(heading, status);
+      if (state === "ready") {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = identity || "Account limits";
+        details.append(summary);
+        for (const q of quotas || []) {
+          const line = document.createElement("span");
+          line.className = "muted";
+          line.textContent = `${q.label} · ${q.remaining}% left` + (q.reset ? " · resets " + new Date(q.reset).toLocaleString() : "");
+          details.append(line);
+        }
+        if (!quotas?.length) details.append("Quota unavailable from CLI.");
+        info.append(details);
+      }
       const action = document.createElement("button");
       action.type = "button";
       action.textContent = state === "ready" ? "Sign in again" : state === "missing" ? "Retry"
         : state === "checking" ? "Checking…" : state === "signingIn" ? "Signing in…" : "Sign in";
       action.setAttribute("aria-label", `${name} · ${action.textContent}`);
       action.disabled = busy || state === "checking" || state === "signingIn";
-      action.addEventListener("click", () => vscode.postMessage({ type: state === "missing" ? "refreshCatalog" : "signIn", provider }));
+      action.addEventListener("click", () => vscode.postMessage({ type: state === "missing" ? "refreshCatalog" : "signIn", accountId: id }));
       row.append(info, action);
       return row;
     }));
@@ -347,6 +364,16 @@
     const available = (snapshot.accounts || []).filter(a => a.state === "ready" && !used.has(a.provider))
       .map(a => snapshot.models.find(m => m.provider === a.provider)).filter(Boolean);
     return available.slice(0, rosterDraft.filter(f => f.model === "local").length);
+  }
+
+  function updateSeries() {
+    const n = rosterDraft.length;
+    const games = seriesFormat.value === "bracket" ? n - 1 : n * (n - 1) / 2;
+    seriesStart.disabled = battleButton.disabled;
+    document.getElementById("series-estimate").textContent =
+      `${games} head-to-head match${games === 1 ? "" : "es"} · ${roundsCountEl.value} round(s) each. ` +
+      (seriesFormat.value === "bracket" ? "Winners advance. Early byes follow roster order." : "Everyone plays each rival once. Wins rank first, then points.") +
+      (seriesStart.disabled ? " Finish match setup first." : " Review the total before starting.");
   }
 
   function updateBudget() {
@@ -365,6 +392,7 @@
     const needsJudge = code && judgeModelEl.value !== "manual" && !snapshot.models.some(m => m.id === judgeModelEl.value);
     if (!unavailable && needsJudge) statusBanner.textContent = "Choose a judge or reconnect the judge’s CLI.";
     battleButton.disabled ||= unavailable || needsJudge;
+    updateSeries();
   }
 
   function getFighterIcon(index, persona) {
@@ -1234,7 +1262,48 @@
     renderActiveFeed(match, roundState, fighters);
   }
 
+  function rankingTable(rows, label) {
+    const table = document.createElement("table");
+    const header = table.createTHead().insertRow();
+    for (const title of [label, "Played", "Wins", "Points", "Avg reply", "Tokens", "Metered replies"]) {
+      const cell = document.createElement("th");
+      cell.textContent = title;
+      header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const row of rows) {
+      const tr = body.insertRow();
+      const time = row.replies ? (row.ms / row.replies / 1000).toFixed(1) + " s" : "—";
+      const tokens = row.metered ? row.tokens.toLocaleString() : "—";
+      for (const text of [row.name, row.games, row.wins, row.points, time, tokens, row.replies ? row.metered + "/" + row.replies : "—"])
+        tr.insertCell().textContent = text;
+    }
+    return table;
+  }
+
+  function renderRankings() {
+    const series = snapshot.series;
+    const panel = document.getElementById("series-results");
+    panel.hidden = !series || !!demoMatch;
+    if (!panel.hidden) {
+      const title = series.format === "bracket" ? "Knockout" : "Round robin";
+      document.getElementById("series-title").textContent = `${title} · ${series.finished}/${series.count} graded` +
+        (series.winner ? " · Winner " + series.winner : "");
+      document.getElementById("series-table").replaceChildren(rankingTable(series.table, "Fighter"));
+      document.getElementById("series-games").replaceChildren(...series.fixtures.map((game, i) => {
+        const button = document.createElement("button");
+        button.textContent = `${i + 1}. ${game.pair} → ${game.result}`;
+        button.addEventListener("click", () => vscode.postMessage({ type: "selectMatch", matchId: game.id }));
+        return button;
+      }));
+    }
+    const rankings = document.getElementById("model-rankings");
+    rankings.hidden = !!demoMatch || !snapshot.rankings?.length;
+    if (!rankings.hidden) document.getElementById("rankings-table").replaceChildren(rankingTable(snapshot.rankings, "Model"));
+  }
+
   function renderDebrief(match) {
+    renderRankings();
     dirtyTabs.debrief = false;
     const completedRounds = (match?.rounds || []).filter(r => r.dossier || (match.bout && r.status === "stopped"));
     const key = `${match?.config.id}/${completedRounds.length}`;
@@ -1771,6 +1840,12 @@
   battleNo.addEventListener("click", closeBattleModal);
   demoToggle.addEventListener("click", toggleDemo);
   refreshCatalogBtn.addEventListener("click", () => vscode.postMessage({ type: "refreshCatalog" }));
+  document.getElementById("add-account").addEventListener("click", () => vscode.postMessage({ type: "addAccount" }));
+  seriesFormat.addEventListener("change", updateSeries);
+  seriesStart.addEventListener("click", () => {
+    focusOnLaunch = true;
+    vscode.postMessage({ type: "startSeries", format: seriesFormat.value, config: buildPayloadFromForm() });
+  });
   fillSeats.addEventListener("click", () => {
     const picks = suggestions();
     for (const seat of rosterDraft) {

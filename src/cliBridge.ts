@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codexShellEnv, findProgram, programCommand } from "./program";
 import { killProcessTree, sanitizeChildEnv } from "./providers";
-import type { ArenaProvider } from "./types";
+import type { ArenaProvider, ReplyStats } from "./types";
 
 export const CLIS = {
   claude: { name: "Claude", bin: "claude", login: ["auth", "login"] },
@@ -19,8 +19,17 @@ export function isProvider(value: unknown): value is ArenaProvider {
   return typeof value === "string" && Object.hasOwn(CLIS, value);
 }
 
-export function cliCommand(provider: ArenaProvider, args: string[]) {
+export function cliCommand(provider: ArenaProvider, args: string[], home?: string) {
   const env = provider === "codex" ? codexShellEnv(sanitizeChildEnv()) : sanitizeChildEnv();
+  if (home) {
+    // A key inherited from the calling process would override the chosen account.
+    for (const key of Object.keys(env)) {
+      if (/^(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|CODEX_API_KEY|XAI_API_KEY|GROK_API_KEY)$/i.test(key)) delete env[key];
+    }
+    if (provider === "claude") env.CLAUDE_CONFIG_DIR = home;
+    if (provider === "codex") env.CODEX_HOME = home;
+    if (provider === "grok") env.GROK_HOME = home;
+  }
   if (provider === "grok") env.GROK_AGENT_DASHBOARD = "0";
   const file = findProgram(CLIS[provider].bin, env, process.platform, true);
   if (!file) return;
@@ -29,9 +38,9 @@ export function cliCommand(provider: ArenaProvider, args: string[]) {
 
 // Do not relay raw stderr, login output, prompts or spawn errors to the arena.
 export async function runCli(provider: ArenaProvider, args: string[], signal: AbortSignal,
-  input = "", cwd = tmpdir(), status = false): Promise<{ code: number | null; output: string }> {
+  input = "", cwd = tmpdir(), status = false, home?: string): Promise<{ code: number | null; output: string }> {
   signal.throwIfAborted();
-  const cmd = cliCommand(provider, args);
+  const cmd = cliCommand(provider, args, home);
   const name = CLIS[provider].name;
   if (!cmd) throw new Error(name + " CLI is missing from PATH.");
   return new Promise((resolve, reject) => {
@@ -92,7 +101,7 @@ export function turnCommand(provider: ArenaProvider, model: string, effort: stri
   }
 }
 
-export function readReply(provider: ArenaProvider, output: string): string {
+export function readReply(provider: ArenaProvider, output: string, stats?: ReplyStats): string {
   const failed = new Error(CLIS[provider].name + " returned no usable reply. Check model access and quota.");
   let answer = "";
   try {
@@ -100,8 +109,17 @@ export function readReply(provider: ArenaProvider, output: string): string {
     const records = stream ? output.trim().split(/\r?\n/) : [output];
     for (const line of records) {
       if (!line.trim()) continue;
-      const event = JSON.parse(line);
+      const raw = JSON.parse(line);
+      const event = Array.isArray(raw) ? raw.findLast(e => e?.type === "result" || e?.type === "error") : raw;
       if (event.error || event.is_error || event.type === "turn.failed" || event.type === "error" || event.event === "error") throw failed;
+      const usage = event.result?.usage ?? event.usage;
+      if (stats && usage) {
+        const input = usage.input_tokens ?? usage.prompt_tokens;
+        const outputTokens = usage.output_tokens ?? usage.completion_tokens;
+        const count = usage.total_tokens ?? (typeof input === "number" && typeof outputTokens === "number"
+          ? input + outputTokens + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) : undefined);
+        if (Number.isSafeInteger(count) && count >= 0) stats.tokens = count;
+      }
       if (provider === "codex") {
         if (event.type === "item.completed" && event.item?.type === "agent_message") answer = event.item.text;
       } else {
@@ -119,7 +137,8 @@ export function readReply(provider: ArenaProvider, output: string): string {
   return answer;
 }
 
-export async function requestReply(provider: ArenaProvider, model: string, effort: string, prompt: string, signal: AbortSignal) {
+export async function requestReply(provider: ArenaProvider, model: string, effort: string, prompt: string, signal: AbortSignal,
+  home?: string, stats?: ReplyStats) {
   signal.throwIfAborted();
   const cwd = await mkdtemp(join(tmpdir(), "battle-royale-"));
   try {
@@ -130,9 +149,9 @@ export async function requestReply(provider: ArenaProvider, model: string, effor
       const deny = ["read_file", "write_file", "read_url", "command", "mcp"].map(action => action + "(*)");
       await writeFile(join(cwd, "settings.json"), JSON.stringify({ permissions: { deny }, toolPermission: "request-review" }));
     }
-    const { code, output } = await runCli(provider, args, signal, input, cwd);
+    const { code, output } = await runCli(provider, args, signal, input, cwd, false, home);
     if (code !== 0) throw new Error(CLIS[provider].name + " CLI failed. Check sign-in, model access and quota.");
-    return readReply(provider, output);
+    return readReply(provider, output, stats);
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   }

@@ -8,7 +8,7 @@ test("CLI fighters send prompt data outside argv and consume only the final repl
   const prompt = 'Match data · "one"\nsecond line';
   const answer = JSON.stringify({ script: "echo 42" });
   const replies = {
-    claude: { type: "result", is_error: false, result: answer },
+    claude: [{ type: "system" }, { type: "result", is_error: false, result: answer }],
     codex: { type: "item.completed", item: { type: "agent_message", text: answer } },
     grok: { result: answer },
     antigravity: { event: "result", result: { status: "SUCCESS", response: answer } },
@@ -34,11 +34,12 @@ test("find current CLI accounts and publish only their listed models", {
 }, async t => {
   const gateway = new ModelGateway();
   try {
-    await Promise.all(gateway.accounts.map(a => gateway.refresh(a.provider, () => {})));
+    const defaults = gateway.accounts.filter(a => a.id === a.provider);
+    await Promise.all(defaults.map(a => gateway.refresh(a.id, () => {})));
     const models = gateway.catalog();
-    for (const account of gateway.accounts) t.diagnostic(account.name + " · " + account.state + " · " + account.detail);
+    for (const account of defaults) t.diagnostic(account.name + " · " + account.state + " · " + account.detail);
     assert.equal(new Set(models.map(m => m.id)).size, models.length);
-    for (const account of gateway.accounts) {
+    for (const account of defaults) {
       assert.equal(account.state, "ready", account.name);
       assert.ok(models.some(m => m.provider === account.provider && m.id.startsWith("cli:" + account.provider + ":")));
     }

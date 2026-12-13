@@ -7,7 +7,7 @@ import { champion, codeHistory, livePoints, pointsFor } from "./scoring";
 import type { LiveSeat } from "./disposableVm";
 import type {
   AggressionTier, ArenaModel, BoutRules, CombatEvent, CombatKind, FighterConfig, FighterRoundState,
-  MatchState, PersonaId, RoundDossier, RoundScore, RoundState,
+  MatchState, PersonaId, ReplyStats, RoundDossier, RoundScore, RoundState,
 } from "./types";
 
 export interface BoutInput {
@@ -36,7 +36,7 @@ export interface BoutServices {
   publish: (match: MatchState) => void;
   play: (packet: unknown, signal: AbortSignal) => Promise<unknown>;
   openSeat?: (index: number, signal: AbortSignal) => LiveSeat;
-  ask: (id: string, prompt: string, signal: AbortSignal, effort?: string) => Promise<string>;
+  ask: (id: string, prompt: string, signal: AbortSignal, effort?: string, stats?: ReplyStats) => Promise<string>;
   nextRound: () => Promise<void>;
 }
 
@@ -228,7 +228,11 @@ async function decisions(match: MatchState, round: RoundState, last: Result[], s
       out: board[i].out, move: {} as unknown,
     };
     if (player.local || player.out) return player;
-    const response = await services.ask(f.model!, fighterBrief(match, i + 1) + "\nGame state: " + context, services.signal, f.effort);
+    const stats = { ms: 0 };
+    const started = Date.now();
+    const response = await services.ask(f.model!, fighterBrief(match, i + 1) + "\nGame state: " + context, services.signal, f.effort, stats);
+    stats.ms = Date.now() - started;
+    ((match.bout!.replies ??= {})[f.slotId] ??= []).push(stats);
     try {
       const action = modelJson(response) as Record<string, unknown>;
       const text = (value: unknown) => typeof value === "string" && !/[\uD800-\uDFFF]/u.test(value) ? value : undefined;
