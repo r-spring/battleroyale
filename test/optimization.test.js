@@ -186,3 +186,19 @@ assert elapsed < 1500, f"Too slow: {elapsed:.1f}ms"
   const out = execFileSync(py, ["-B", "-c", script], { encoding: "utf8", windowsHide: true }).trim();
   t.diagnostic(`30 vm/bout.py propose+grade runs completed in ${out}ms`);
 });
+
+test("VmStandbyPool skips warming when disabled and cleans up cleanly", async () => {
+  const { VmStandbyPool } = require("../out/vmPool.js");
+  let lease;
+  const pool = new VmStandbyPool({
+    assets: path.resolve(__dirname, "..", "vm"),
+    readStandbyLease: () => lease,
+    writeStandbyLease: async (name) => { lease = name; },
+    isEnabled: () => false,
+  });
+  pool.warm();
+  assert.equal(pool.state, "idle");
+  assert.equal(await pool.claim(), undefined);
+  await pool.dispose();
+  assert.equal(lease, undefined);
+});

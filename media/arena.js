@@ -133,6 +133,8 @@
   let pendingScrubTurn = null;
   let raceBoardKey = "";
   let raceBoardNodes = [];
+  let lanesKey = "";
+  let laneNodes = [];
   const iconCache = new Map();
   let radarBgCanvas = null;
   let radarBgSize = "";
@@ -1020,6 +1022,8 @@
     }
     if (!match?.rounds?.length) {
       liveRoundCache = null;
+      lanesKey = "";
+      laneNodes = [];
       feedRenderKeys.play = feedRenderKeys.comms = feedRenderKeys.audit = "";
       liveTitleEl.textContent = live ? match.config.title : "No active match";
       liveStatusEl.textContent = live ? "Setting up the guest…" : match?.bout?.message || "Start a match in Setup or watch the exhibition.";
@@ -1047,95 +1051,129 @@
     lineupSummary.textContent = `${fighters.length} fighters · ${roundState.playByPlay.length} moves · ${roundState.crossHits.length} ${roundState.crossHits.length === 1 ? "hit" : "hits"}`;
     drawRadar(fighters, roundState.playByPlay);
 
-    lanesList.replaceChildren(
-      ...fighters.map((f, index) => {
+    const nextLanesKey = `${match.config.id}:${match.bout?.kind || "host"}:${demoMatch ? "d" : "l"}:${fighters.map(f => f.slotId).join(",")}`;
+    if (lanesKey !== nextLanesKey) {
+      lanesKey = nextLanesKey;
+      laneNodes = fighters.map((f, index) => {
         const card = document.createElement("article");
         card.className = "card";
         card.dataset.battle = match.config.id;
         card.dataset.provider = f.provider;
-        card.dataset.status = f.status;
         if (match.bout) card.dataset.seat = String(index);
 
         const head = document.createElement("div");
         head.className = "battle-head";
         const prov = document.createElement("span");
         prov.className = "battle-provider";
-        prov.textContent = f.label;
         const tag = document.createElement("span");
         tag.className = "battle-tag";
-        tag.textContent = f.status === "disqualified" ? "DQ" : f.status === "replay" ? f.stanceLabel : `${f.activity || f.status} · ${f.stanceLabel}`;
         head.append(prov, tag);
 
         const meta = document.createElement("div");
         meta.className = "lane-meta muted";
-        const passed = match.bout?.kind === "formula" ? ` · ${f.casesPassed ?? "–"}/${match.bout.cases.length} cases` : "";
-        meta.textContent = match.bout ? `${f.model}${f.effort ? " · " + f.effort : ""}${passed}` : `${f.provider}/${f.model} · M${f.milestones}/5 · +${f.diff.added}/-${f.diff.removed}`;
-
         const stats = document.createElement("div");
         stats.className = "lane-stats";
-        stats.textContent = `${f.strikesLanded} landed · ${f.strikesTaken} taken · ${f.espionageCount} recon · ${(f.violations || []).length} fouls`;
-
         const ticks = document.createElement("div");
         ticks.className = "tick-strip";
-        (f.actions || []).slice(-28).forEach((a) => {
-          const tick = document.createElement("span");
-          tick.className = "tick";
-          tick.dataset.kind = a.kind;
-          tick.dataset.weight = a.weight > 1 ? "high" : "normal";
-          tick.title = `${a.kind}: ${a.desc}`;
-          ticks.append(tick);
-        });
-
         const desc = document.createElement("div");
         desc.className = "muted";
-        desc.textContent = f.dqReason ? `DQ: ${f.dqReason}` : f.currentDesc;
+
+        let entryEl = null;
+        if (match.bout?.kind === "formula") {
+          entryEl = document.createElement("code");
+          entryEl.className = "entry-line";
+        } else if (match.bout?.kind === "code") {
+          entryEl = document.createElement("pre");
+          entryEl.className = "code-preview live-entry";
+          entryEl.hidden = true;
+        }
 
         const actions = document.createElement("div");
         actions.className = "lane-actions";
+        let logBtn, wtBtn, prBtn;
         if (!demoMatch && !match.bout) {
-          const logBtn = document.createElement("button");
+          logBtn = document.createElement("button");
           logBtn.type = "button";
           logBtn.textContent = "Inspect Log";
-          logBtn.addEventListener("click", () => vscode.postMessage({ type: "inspectLog", matchId: match.config.id, slotId: f.slotId }));
-
-          const wtBtn = document.createElement("button");
+          wtBtn = document.createElement("button");
           wtBtn.type = "button";
           wtBtn.textContent = "Open Worktree";
-          wtBtn.addEventListener("click", () => vscode.postMessage({ type: "openWorktree", path: f.worktree }));
-
-          const prBtn = document.createElement("button");
+          prBtn = document.createElement("button");
           prBtn.type = "button";
           prBtn.textContent = "View Prompt";
-          prBtn.addEventListener("click", () => vscode.postMessage({ type: "viewPrompt", path: f.promptFile }));
-
           actions.append(logBtn, wtBtn, prBtn);
         }
-
-        if (live && !cursor && roundState.status === "running" && f.status === "running") {
-            const dqBtn = document.createElement("button");
-            dqBtn.type = "button";
-            dqBtn.textContent = "Disqualify";
-            dqBtn.addEventListener("click", () => vscode.postMessage({ type: "dqFighter", matchId: match.config.id, slotId: f.slotId }));
-            actions.append(dqBtn);
-        }
+        const dqBtn = document.createElement("button");
+        dqBtn.type = "button";
+        dqBtn.textContent = "Disqualify";
+        dqBtn.hidden = true;
+        dqBtn.addEventListener("click", () => vscode.postMessage({ type: "dqFighter", matchId: match.config.id, slotId: f.slotId }));
+        actions.append(dqBtn);
 
         card.append(head, meta, stats, ticks, desc);
-        if (match.bout?.kind === "formula") {
-          const expression = document.createElement("code");
-          expression.className = "entry-line";
-          expression.textContent = f.submission || "Waiting for an entry…";
-          card.append(expression);
-        }
-        if (match.bout?.kind === "code" && f.submission) {
-          const entry = document.createElement("pre");
-          entry.className = "code-preview live-entry";
-          entry.textContent = f.submission;
-          card.append(entry);
-        }
+        if (entryEl) card.append(entryEl);
         card.append(actions);
-        return card;
-      }),
-    );
+        const ref = { card, prov, tag, meta, stats, ticks, desc, entryEl, actions, dqBtn, tickSig: "", worktree: "", promptFile: "" };
+        if (logBtn) {
+          logBtn.addEventListener("click", () => vscode.postMessage({ type: "inspectLog", matchId: match.config.id, slotId: f.slotId }));
+          wtBtn.addEventListener("click", () => vscode.postMessage({ type: "openWorktree", path: ref.worktree }));
+          prBtn.addEventListener("click", () => vscode.postMessage({ type: "viewPrompt", path: ref.promptFile }));
+        }
+        return ref;
+      });
+      lanesList.replaceChildren(...laneNodes.map(n => n.card));
+    }
+
+    fighters.forEach((f, index) => {
+      const n = laneNodes[index];
+      if (n.card.dataset.status !== f.status) n.card.dataset.status = f.status;
+      if (n.prov.textContent !== f.label) n.prov.textContent = f.label;
+      const tagText = f.status === "disqualified" ? "DQ" : f.status === "replay" ? f.stanceLabel : `${f.activity || f.status} · ${f.stanceLabel}`;
+      if (n.tag.textContent !== tagText) n.tag.textContent = tagText;
+      const passed = match.bout?.kind === "formula" ? ` · ${f.casesPassed ?? "–"}/${match.bout.cases.length} cases` : "";
+      const metaText = match.bout ? `${f.model}${f.effort ? " · " + f.effort : ""}${passed}` : `${f.provider}/${f.model} · M${f.milestones}/5 · +${f.diff.added}/-${f.diff.removed}`;
+      if (n.meta.textContent !== metaText) n.meta.textContent = metaText;
+      const statsText = `${f.strikesLanded} landed · ${f.strikesTaken} taken · ${f.espionageCount} recon · ${(f.violations || []).length} fouls`;
+      if (n.stats.textContent !== statsText) n.stats.textContent = statsText;
+      const descText = f.dqReason ? `DQ: ${f.dqReason}` : f.currentDesc;
+      if (n.desc.textContent !== descText) n.desc.textContent = descText;
+
+      const acts = f.actions || [];
+      const tStart = Math.max(0, acts.length - 28);
+      const tLen = acts.length - tStart;
+      const nextTickSig = `${tLen}:${acts[acts.length - 1]?.id ?? ""}`;
+      if (n.tickSig !== nextTickSig) {
+        n.tickSig = nextTickSig;
+        while (n.ticks.children.length > tLen) n.ticks.lastChild.remove();
+        for (let i = 0; i < tLen; i++) {
+          const a = acts[tStart + i];
+          let tick = n.ticks.children[i];
+          if (!tick) {
+            tick = document.createElement("span");
+            tick.className = "tick";
+            n.ticks.append(tick);
+          }
+          tick.dataset.kind = a.kind;
+          tick.dataset.weight = a.weight > 1 ? "high" : "normal";
+          tick.title = `${a.kind}: ${a.desc}`;
+        }
+      }
+
+      n.worktree = f.worktree || "";
+      n.promptFile = f.promptFile || "";
+      const showDq = !!(live && !cursor && roundState.status === "running" && f.status === "running");
+      n.dqBtn.hidden = !showDq;
+      n.actions.hidden = !showDq && (!!demoMatch || !!match.bout);
+
+      if (match.bout?.kind === "formula" && n.entryEl) {
+        const exprText = f.submission || "Waiting for an entry…";
+        if (n.entryEl.textContent !== exprText) n.entryEl.textContent = exprText;
+      } else if (match.bout?.kind === "code" && n.entryEl) {
+        const show = !!f.submission;
+        n.entryEl.hidden = !show;
+        if (show && n.entryEl.textContent !== f.submission) n.entryEl.textContent = f.submission;
+      }
+    });
 
     // Render only the active feed tab; inactive feeds update lazily on tab switch.
     feedBadge.textContent = `${(roundState.playByPlay || []).length} moves`;

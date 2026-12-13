@@ -10,6 +10,7 @@ import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutI
 import { ModelGateway } from "./modelGateway";
 import { BattleRoyaleOrchestrator } from "./tournament";
 import type { ArenaSnapshot, MatchState } from "./types";
+import { VmStandbyPool } from "./vmPool";
 import { arenaHtml } from "./webviewHtml";
 
 const CONFIG_SECTION = "battleRoyale";
@@ -144,12 +145,20 @@ class BattleArenaController {
   private vmStop?: AbortController;
   private vmMessage = "";
   private readonly leaseKey = "battleRoyale.disposableVm";
+  private readonly standbyKey = "battleRoyale.standbyVm";
+  private readonly vmPool: VmStandbyPool;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly workspaceRoot: string,
     private readonly orchestrator: BattleRoyaleOrchestrator,
   ) {
+    this.vmPool = new VmStandbyPool({
+      assets: this.context.asAbsolutePath("vm"),
+      readStandbyLease: () => this.context.workspaceState.get<string>(this.standbyKey),
+      writeStandbyLease: name => this.context.workspaceState.update(this.standbyKey, name),
+      isEnabled: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("warmVmPool", true),
+    });
     this.orchestrator.on("change", () => {
       this.stateVersion++;
       this.scheduleSnapshot();
@@ -165,11 +174,20 @@ class BattleArenaController {
     const [repo] = await Promise.all([
       vscode.workspace.workspaceFolders?.length ? isGitRepo(this.workspaceRoot) : Promise.resolve(false),
       this.orchestrator.init(),
+      this.vmPool.reapOrphan(),
     ]);
     this.isRepo = repo;
     const previous = this.context.workspaceState.get<string>(this.leaseKey);
     if (previous) this.vmMessage = `Previous VM ${previous} needs disposal before preparing another arena.`;
     this.stateVersion++;
+  }
+
+  syncWarmPool(): void {
+    if (!vscode.workspace.getConfiguration(CONFIG_SECTION).get("warmVmPool", true)) {
+      void this.vmPool.discard();
+    } else if (this.panel && !this.vmTask && !this.context.workspaceState.get<string>(this.leaseKey)) {
+      this.vmPool.warm();
+    }
   }
 
   async refreshCatalog(provider: "vscode" | "openai" | "anthropic" = "vscode"): Promise<void> {
@@ -249,6 +267,9 @@ class BattleArenaController {
     this.panel = panel;
     this.sentRevisions = { matchId: "", count: 0 };
     this.postSnapshot(true);
+    if (!this.vmTask && !this.context.workspaceState.get<string>(this.leaseKey)) {
+      this.vmPool.warm();
+    }
   }
 
   showSetup(): void {
@@ -534,6 +555,7 @@ class BattleArenaController {
       await withDisposableVm({
         assets: this.context.asAbsolutePath("vm"), workspace: this.workspaceRoot,
         fighters: config.roster.length, minutes, commit: head?.commit, signal: stop.signal,
+        standby: this.vmPool,
         lease: name => this.context.workspaceState.update(this.leaseKey, name),
         status,
       }, async name => {
@@ -586,6 +608,9 @@ class BattleArenaController {
       this.vmStop = undefined;
       this.liveId = undefined;
       this.postSnapshot(true);
+      if (this.panel && !this.context.workspaceState.get<string>(this.leaseKey)) {
+        this.vmPool.warm();
+      }
     }
   }
 
@@ -610,12 +635,16 @@ class BattleArenaController {
 
   async shutdown(): Promise<void> {
     this.vmStop?.abort();
-    await this.vmTask?.catch(() => {});
+    await Promise.allSettled([
+      this.vmTask?.catch(() => {}),
+      this.vmPool.dispose(),
+    ]);
     this.gateway.dispose();
   }
 
   dispose(): void {
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
+    void this.vmPool.dispose();
     this.gateway.dispose();
     this.panel?.dispose();
     for (const ch of this.outputChannels.values()) ch.dispose();
@@ -673,6 +702,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration(CONFIG_SECTION)) {
+        controller?.syncWarmPool();
         controller?.postSnapshot(true);
       }
     }),

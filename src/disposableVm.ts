@@ -34,6 +34,11 @@ export async function removeArenaVm(name: string): Promise<void> {
   if ((await instances()).some(vm => vm.name === name)) await run("delete", "--purge", name);
 }
 
+export interface WarmStandbyHandle {
+  /** Claims a pre-sealed standby VM (or awaits one currently warming). Returns undefined if unavailable. */
+  claim: (signal?: AbortSignal) => Promise<string | undefined>;
+}
+
 interface VmOptions {
   assets: string;
   workspace: string;
@@ -41,17 +46,26 @@ interface VmOptions {
   minutes: number;
   commit?: string;
   signal?: AbortSignal;
+  standby?: WarmStandbyHandle;
   lease: (name: string | undefined) => PromiseLike<void>;
   status: (message: string) => void;
 }
 
-export async function withDisposableVm(
-  { assets, workspace, fighters, minutes, commit, lease, status, signal }: VmOptions,
-  ready: (instance: string) => Promise<void>,
-): Promise<void> {
-  if (!Number.isInteger(fighters) || fighters < 2 || fighters > 12) throw new Error("Select 2 to 12 fighters.");
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) throw new Error("Select a 1 to 240 minute timeout.");
-  if (commit !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error("Invalid challenge commit.");
+/**
+ * Provisions and seals a fresh, zero-mount Ubuntu 24.04 VM with fighter accounts
+ * and guest scripts installed. Used both for direct cold launches and for the standby warm pool.
+ */
+export async function provisionSealedVm(opts: {
+  assets: string;
+  fighters: number;
+  memory: "1G" | "2G";
+  expiryMinutes: number;
+  stageGuestScripts: boolean;
+  signal?: AbortSignal;
+  onReserved?: (name: string) => PromiseLike<void>;
+  status?: (message: string) => void;
+}): Promise<string> {
+  const { assets, fighters, memory, expiryMinutes, stageGuestScripts, signal, onReserved, status } = opts;
   const name = "br-" + randomUUID();
   const [existing, primary] = await Promise.all([instances(), run("get", "client.primary-name")]);
   if (existing.some(vm => vm.name === name) || primary === name) {
@@ -59,17 +73,13 @@ export async function withDisposableVm(
   }
 
   signal?.throwIfAborted();
-  await lease(name);
+  await onReserved?.(name);
   try {
-    status(`Creating disposable Ubuntu VM ${name}.`);
-    const memory = fighters > 4 ? "2G" : "1G";
+    status?.(`Creating disposable Ubuntu VM ${name}.`);
     await run("launch", "24.04", "--name", name, "--cpus", "2", "--memory", memory, "--disk", "8G", "--timeout", "300");
     signal?.throwIfAborted();
-    status("Checking mounts and isolating the arena network…");
-    const info = JSON.parse(await run("info", name, "--format", "json")).info?.[name];
-    if (info?.state !== "Running" || !info.mounts || typeof info.mounts !== "object" || Object.keys(info.mounts).length) {
-      throw new Error("Could not confirm a running VM with zero host mounts.");
-    }
+    status?.("Checking mounts and isolating the arena network…");
+    await verifyIsolatedVm(name);
     // Register connection tracking before opening the SSH session that installs
     // the deny rules. Otherwise its existing connection can lose its reply.
     await Promise.all([
@@ -77,33 +87,102 @@ export async function withDisposableVm(
         "iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT && "
         + "ip6tables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT"),
       run("transfer", join(assets, "seal.sh"), name + ":seal.sh"),
-      ...(commit ? [] : ["bout.py", "live.py", "seat.sh"].map(file =>
-        run("transfer", join(assets, file), name + ":" + file))),
+      ...(stageGuestScripts ? ["bout.py", "live.py", "seat.sh"].map(file =>
+        run("transfer", join(assets, file), name + ":" + file)) : []),
     ]);
     await run("exec", "--no-map-working-directory", name, "--", "sudo", "/bin/bash", "/home/ubuntu/seal.sh", String(fighters));
     signal?.throwIfAborted();
-    if (commit) {
-      status("Copying the committed challenge…");
-      await Promise.all([
-        run("exec", "-n", name, "--", "sudo", "systemd-run", "--unit=arena-expiry",
-          "--on-active=" + minutes + "min", "/usr/bin/systemctl", "poweroff"),
-        stageRepository(workspace, commit, name),
-      ]);
-    } else {
-      status("Seating the fighters…");
+    if (stageGuestScripts) {
+      status?.("Seating the fighters…");
       await run("exec", "-n", name, "--", "sudo", "/bin/sh", "-ec",
-        `systemd-run --unit=arena-expiry --on-active=${minutes}min /usr/bin/systemctl poweroff && `
+        `systemd-run --unit=arena-expiry --on-active=${expiryMinutes}min /usr/bin/systemctl poweroff && `
         + "install -m 0555 /home/ubuntu/bout.py /home/ubuntu/live.py /home/ubuntu/seat.sh /usr/local/lib/");
+    } else {
+      await run("exec", "-n", name, "--", "sudo", "systemd-run", "--unit=arena-expiry",
+        "--on-active=" + expiryMinutes + "min", "/usr/bin/systemctl", "poweroff");
+    }
+    return name;
+  } catch (err) {
+    await removeArenaVm(name).catch(() => {});
+    throw err;
+  }
+}
+
+async function verifyIsolatedVm(name: string): Promise<void> {
+  const info = JSON.parse(await run("info", name, "--format", "json")).info?.[name];
+  if (info?.state !== "Running" || !info.mounts || typeof info.mounts !== "object" || Object.keys(info.mounts).length) {
+    throw new Error("Could not confirm a running VM with zero host mounts.");
+  }
+}
+
+async function resetExpiryTimer(name: string, minutes: number): Promise<void> {
+  await run("exec", "-n", name, "--", "sudo", "/bin/sh", "-ec",
+    "(systemctl stop arena-expiry.timer arena-expiry.service 2>/dev/null || true) && "
+    + "(systemctl reset-failed arena-expiry.timer arena-expiry.service 2>/dev/null || true) && "
+    + `systemd-run --unit=arena-expiry --on-active=${minutes}min /usr/bin/systemctl poweroff`);
+}
+
+export async function withDisposableVm(
+  { assets, workspace, fighters, minutes, commit, lease, status, signal, standby }: VmOptions,
+  ready: (instance: string) => Promise<void>,
+): Promise<void> {
+  if (!Number.isInteger(fighters) || fighters < 2 || fighters > 12) throw new Error("Select 2 to 12 fighters.");
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) throw new Error("Select a 1 to 240 minute timeout.");
+  if (commit !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error("Invalid challenge commit.");
+
+  signal?.throwIfAborted();
+  let name: string | undefined;
+  let claimed = false;
+
+  if (standby) {
+    status("Claiming pre-warmed disposable VM…");
+    const warmName = await standby.claim(signal).catch(() => undefined);
+    if (warmName) {
+      name = warmName;
+      claimed = true;
+    }
+  }
+
+  let leased = false;
+  try {
+    if (claimed && name) {
+      await lease(name);
+      leased = true;
+      signal?.throwIfAborted();
+      status(`Verifying pre-warmed VM ${name}…`);
+      await Promise.all([
+        verifyIsolatedVm(name),
+        resetExpiryTimer(name, minutes),
+      ]);
+      if (commit) {
+        status("Copying the committed challenge…");
+        await stageRepository(workspace, commit, name);
+      }
+    } else {
+      const memory = fighters > 4 ? "2G" : "1G";
+      name = await provisionSealedVm({
+        assets, fighters, memory, expiryMinutes: minutes, stageGuestScripts: !commit, signal,
+        onReserved: async reserved => { await lease(reserved); leased = true; },
+        status,
+      });
+      if (commit) {
+        status("Copying the committed challenge…");
+        await stageRepository(workspace, commit, name);
+      }
     }
     signal?.throwIfAborted();
     await ready(name);
   } finally {
-    status(`Removing disposable VM ${name}.`);
-    try {
-      await removeArenaVm(name);
+    if (name && leased) {
+      status(`Removing disposable VM ${name}.`);
+      try {
+        await removeArenaVm(name);
+        await lease(undefined);
+      } catch (error) {
+        throw new Error(`VM cleanup needs attention for ${name}: ${String(error)}`);
+      }
+    } else if (leased) {
       await lease(undefined);
-    } catch (error) {
-      throw new Error(`VM cleanup needs attention for ${name}: ${String(error)}`);
     }
   }
 }
@@ -148,16 +227,13 @@ export function openLiveSeat(name: string, seat: number, signal: AbortSignal): L
   let started = false;
   let delivery: Promise<void> = Promise.resolve();
   let closing: Promise<void> | undefined;
+  let seatTempDir: Promise<string> | undefined;
   async function send(packet?: unknown) {
-    const dir = await mkdtemp(join(tmpdir(), "br-seat-"));
+    if (!seatTempDir) seatTempDir = mkdtemp(join(tmpdir(), "br-seat-"));
+    const dir = await seatTempDir;
     const file = join(dir, "request.json");
-    try {
-      await writeFile(file, JSON.stringify({ serial: ++serial, close: packet === undefined, packet }) + "\n", { mode: 0o600 });
-      await run("transfer", file, name + ":seat-" + channel + "/request.json");
-    } finally {
-      await rm(file, { force: true });
-      await rmdir(dir);
-    }
+    await writeFile(file, JSON.stringify({ serial: ++serial, close: packet === undefined, packet }) + "\n", { mode: 0o600 });
+    await run("transfer", file, name + ":seat-" + channel + "/request.json");
   }
   let pending: { resolve: (value: unknown) => void; reject: (error: unknown) => void } | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -178,6 +254,10 @@ export function openLiveSeat(name: string, seat: number, signal: AbortSignal): L
     if (!closing) {
       closing = delivery.catch(() => {}).then(async () => {
         if (started && proc.exitCode === null) await send().catch(() => {});
+        if (seatTempDir) {
+          const dir = await seatTempDir.catch(() => undefined);
+          if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
         // Only our local CLI transport is reaped here. The guest seat exits on
         // the close packet or at service expiry. Never signal another seat.
         if (proc.exitCode === null) setTimeout(() => {

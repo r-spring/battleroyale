@@ -166,6 +166,11 @@
           "type": "boolean",
           "default": true,
           "description": "Start the next round automatically after scoring."
+        },
+        "battleRoyale.warmVmPool": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pre-warm one clean disposable Ubuntu VM in the background so matches start in under a second. Never reused across matches."
         }
       }
     }

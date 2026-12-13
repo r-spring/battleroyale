@@ -3,15 +3,73 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { MatchState } from "./types";
 
-const mediaCache = new Map<string, { mtimeMs: number; content: string }>();
+const mediaCache = new Map<string, { checkedAt: number; mtimeMs: number; content: string }>();
+const STAT_TTL_MS = 2000;
 
 function readMediaCached(filePath: string): string {
-  const mtimeMs = statSync(filePath).mtimeMs;
+  const now = Date.now();
   const cached = mediaCache.get(filePath);
-  if (cached && cached.mtimeMs === mtimeMs) return cached.content;
+  if (cached && now - cached.checkedAt < STAT_TTL_MS) return cached.content;
+  const mtimeMs = statSync(filePath).mtimeMs;
+  if (cached && cached.mtimeMs === mtimeMs) {
+    cached.checkedAt = now;
+    return cached.content;
+  }
   const content = readFileSync(filePath, "utf8");
-  mediaCache.set(filePath, { mtimeMs, content });
+  mediaCache.set(filePath, { checkedAt: now, mtimeMs, content });
   return content;
+}
+
+interface ParsedArenaTemplate {
+  raw: string;
+  parts: string[];
+  slots: ("csp" | "battleCss" | "arenaCss" | "nonce" | "exhibitionJs" | "arenaJs")[];
+}
+
+const templateCache = new Map<string, ParsedArenaTemplate>();
+const TEMPLATE_TOKEN_RE = /(<meta http-equiv="Content-Security-Policy" content=")[^"]+"|href="battle\.css"|href="arena\.css"|nonce="local-recording"|src="exhibition\.js"|src="arena\.js"/g;
+
+function compiledArenaTemplate(media: string): ParsedArenaTemplate {
+  const raw = readMediaCached(join(media, "arena.html"));
+  const existing = templateCache.get(media);
+  if (existing && existing.raw === raw) return existing;
+  const parts: string[] = [];
+  const slots: ParsedArenaTemplate["slots"] = [];
+  let lastIdx = 0;
+  TEMPLATE_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = TEMPLATE_TOKEN_RE.exec(raw)) !== null) {
+    const token = m[0];
+    if (m[1]) {
+      parts.push(raw.slice(lastIdx, m.index) + m[1]);
+      slots.push("csp");
+      lastIdx = m.index + token.length - 1; // keep closing quote in next static part
+    } else if (token === 'href="battle.css"') {
+      parts.push(raw.slice(lastIdx, m.index) + 'href="');
+      slots.push("battleCss");
+      lastIdx = m.index + token.length - 1;
+    } else if (token === 'href="arena.css"') {
+      parts.push(raw.slice(lastIdx, m.index) + 'href="');
+      slots.push("arenaCss");
+      lastIdx = m.index + token.length - 1;
+    } else if (token === 'nonce="local-recording"') {
+      parts.push(raw.slice(lastIdx, m.index) + 'nonce="');
+      slots.push("nonce");
+      lastIdx = m.index + token.length - 1;
+    } else if (token === 'src="exhibition.js"') {
+      parts.push(raw.slice(lastIdx, m.index) + 'src="');
+      slots.push("exhibitionJs");
+      lastIdx = m.index + token.length - 1;
+    } else if (token === 'src="arena.js"') {
+      parts.push(raw.slice(lastIdx, m.index) + 'src="');
+      slots.push("arenaJs");
+      lastIdx = m.index + token.length - 1;
+    }
+  }
+  parts.push(raw.slice(lastIdx));
+  const parsed: ParsedArenaTemplate = { raw, parts, slots };
+  templateCache.set(media, parsed);
+  return parsed;
 }
 
 function escapeAttr(value: string): string {
@@ -31,11 +89,20 @@ export function arenaHtml(
   media = join(__dirname, "..", "media"),
 ): string {
   const policy = `default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'; img-src ${cspSource} data:`;
-  return template(media, policy, nonce)
-    .replace('href="battle.css"', () => `href="${escapeAttr(uris.battleCss)}"`)
-    .replace('href="arena.css"', () => `href="${escapeAttr(uris.arenaCss)}"`)
-    .replace('src="exhibition.js"', () => `src="${escapeAttr(uris.exhibitionJs ?? "exhibition.js")}"`)
-    .replace('src="arena.js"', () => `src="${escapeAttr(uris.arenaJs)}"`);
+  const tpl = compiledArenaTemplate(media);
+  const values: Record<ParsedArenaTemplate["slots"][number], string> = {
+    csp: escapeAttr(policy),
+    nonce: escapeAttr(nonce),
+    battleCss: escapeAttr(uris.battleCss),
+    arenaCss: escapeAttr(uris.arenaCss),
+    exhibitionJs: escapeAttr(uris.exhibitionJs ?? "exhibition.js"),
+    arenaJs: escapeAttr(uris.arenaJs),
+  };
+  let out = tpl.parts[0];
+  for (let i = 0; i < tpl.slots.length; i++) {
+    out += values[tpl.slots[i]] + tpl.parts[i + 1];
+  }
+  return out;
 }
 
 export function replayHtml(match: MatchState, media = join(__dirname, "..", "media")): string {

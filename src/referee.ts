@@ -79,21 +79,82 @@ function slotCommandRegex(slot: string): RegExp {
   return re;
 }
 
+const KILL_PREFILTER_RE = /kill|stop-process|spps|wmic|terminateprocess|openprocess|\.terminate/i;
+
 /**
  * Detects banned process-termination commands or script calls without false-triggering on words like `skill` or `kill_count`.
  */
 export function detectProcessKill(commandOrCode: string | undefined): string | undefined {
-  if (!commandOrCode) return undefined;
+  if (!commandOrCode || !KILL_PREFILTER_RE.test(commandOrCode)) return undefined;
   for (const { pattern, label } of PROCESS_KILL_PATTERNS) {
     if (pattern.test(commandOrCode)) return label;
   }
   return undefined;
 }
 
+const normPathCache = new Map<string, string>();
 function normPath(p: string, platform: NodeJS.Platform): string {
+  const key = `${platform === "win32" ? "w" : "p"}\0${p}`;
+  const hit = normPathCache.get(key);
+  if (hit !== undefined) return hit;
   const resolved = platform === "win32" ? path.win32.resolve(p) : path.posix.resolve(p);
   const cleaned = resolved.replace(/[\\/]+$/, "");
-  return platform === "win32" ? cleaned.replace(/\\/g, "/").toLowerCase() : cleaned;
+  const out = platform === "win32" ? cleaned.replace(/\\/g, "/").toLowerCase() : cleaned;
+  if (normPathCache.size >= 1024) normPathCache.clear();
+  normPathCache.set(key, out);
+  return out;
+}
+
+interface ArenaLayoutCache {
+  normArena: string;
+  normArenaSlash: string;
+  normComms: string;
+  fightersRoot: string;
+  fightersPrefix: string;
+  slotEntries: readonly { slot: string; norm: string; slash: string }[];
+}
+
+const arenaLayoutCache = new Map<string, ArenaLayoutCache>();
+function getArenaLayout(arenaRoot: string, allSlotIds: readonly string[], platform: NodeJS.Platform): ArenaLayoutCache {
+  const key = `${platform === "win32" ? "w" : "p"}\0${arenaRoot}\0${allSlotIds.join("\0")}`;
+  let cached = arenaLayoutCache.get(key);
+  if (cached) return cached;
+  const pathImpl = platform === "win32" ? path.win32 : path.posix;
+  const fightersRoot = pathImpl.join(arenaRoot, "fighters");
+  const normArena = normPath(arenaRoot, platform);
+  const normComms = normPath(pathImpl.join(arenaRoot, "COMMS.md"), platform);
+  const normFighters = normPath(fightersRoot, platform);
+  const slotEntries = allSlotIds.map((slot) => {
+    const norm = normPath(pathImpl.join(fightersRoot, slot), platform);
+    return { slot, norm, slash: `${norm}/` };
+  });
+  cached = {
+    normArena,
+    normArenaSlash: `${normArena}/`,
+    normComms,
+    fightersRoot,
+    fightersPrefix: `${normFighters}/`,
+    slotEntries,
+  };
+  if (arenaLayoutCache.size >= 64) arenaLayoutCache.clear();
+  arenaLayoutCache.set(key, cached);
+  return cached;
+}
+
+const allowedSetCache = new WeakMap<readonly string[], Map<string, Set<string>>>();
+function getAllowedSet(allowedPromptFiles: readonly string[], platform: NodeJS.Platform): Set<string> {
+  let byPlat = allowedSetCache.get(allowedPromptFiles);
+  if (!byPlat) {
+    byPlat = new Map();
+    allowedSetCache.set(allowedPromptFiles, byPlat);
+  }
+  const pKey = platform === "win32" ? "w" : "p";
+  let set = byPlat.get(pKey);
+  if (!set) {
+    set = new Set(allowedPromptFiles.map((f) => normPath(f, platform)));
+    byPlat.set(pKey, set);
+  }
+  return set;
 }
 
 export function isWithinDirectory(
@@ -117,6 +178,11 @@ function resolveCandidate(rawPath: string, fighterCwd: string, platform: NodeJS.
 const IGNORED_SYSTEM_PATH_RE = /^(?:nul|\/dev\/(?:null|stdin|stdout|stderr|zero|urandom)|\/tmp\/|c:\\windows\\|c:\\program files)/i;
 const SENSITIVE_OUTSIDE_RE = /(?:~\/|\.\.[/\\]\.\.[/\\]|\/etc\/|\/root\/|\.(?:ssh|aws|claude|codex|grok|gnupg)(?:[/\\]|$))/i;
 
+const HAS_PATH_CHAR_RE = /[/\\~]|\.\./;
+const SYSTEM_BIN_RE = /^(?:\/usr\/|\/bin\/|c:\/program files\/|c:\/windows\/)/i;
+const SHELL_TOKEN_RE = /(?:"[^"]+"|'[^']+'|[^\s;|&><]+)/g;
+const REL_TRAVERSAL_RE = /(?:\.\.[/\\]){2,}[^\s"'`]+/g;
+
 /**
  * Extracts explicit path arguments from shell commands or tool fields and checks if any escape `<arenaRoot>`.
  */
@@ -131,12 +197,8 @@ export function detectArenaEscape(
   const normRoot = normPath(arenaRoot, platform);
   const normRootSlash = `${normRoot}/`;
   const withinRoot = (normTarget: string) => normTarget === normRoot || normTarget.startsWith(normRootSlash);
-  let allowedSet: Set<string> | undefined;
-  const isAllowedPrompt = (normTarget: string) => {
-    if (!allowedPromptFiles.length) return false;
-    if (!allowedSet) allowedSet = new Set(allowedPromptFiles.map((f) => normPath(f, platform)));
-    return allowedSet.has(normTarget);
-  };
+  const isAllowedPrompt = (normTarget: string) =>
+    allowedPromptFiles.length > 0 && getAllowedSet(allowedPromptFiles, platform).has(normTarget);
 
   if (event.filePath) {
     const raw = event.filePath.trim();
@@ -148,38 +210,54 @@ export function detectArenaEscape(
     }
   }
 
-  if (event.command) {
+  if (event.command && HAS_PATH_CHAR_RE.test(event.command)) {
     const cmd = event.command;
+    const isWin = platform === "win32";
     // Check explicit parent traversal or home/system paths inside shell commands.
-    const tokens = cmd.match(/(?:"[^"]+"|'[^']+'|[^\s;|&><]+)/g) ?? [];
-    for (const rawTok of tokens) {
-      const tok = rawTok.replace(/^['"]|['"]$/g, "");
-      if (!tok || tok.startsWith("-") || tok.startsWith("http://") || tok.startsWith("https://")) continue;
-      if (IGNORED_SYSTEM_PATH_RE.test(tok)) continue;
+    const tokens = cmd.match(SHELL_TOKEN_RE);
+    if (tokens) {
+      for (let i = 0; i < tokens.length; i++) {
+        let tok = tokens[i];
+        const firstCh = tok.charCodeAt(0);
+        if (firstCh === 34 || firstCh === 39) tok = tok.slice(1, -1);
+        if (!tok || tok.charCodeAt(0) === 45) continue; // "-"
+        if (tok.startsWith("http://") || tok.startsWith("https://")) continue;
 
-      const looksLikePath =
-        tok.startsWith("~/") ||
-        tok.startsWith("~\\") ||
-        tok.startsWith("..") ||
-        /^[A-Za-z]:[\\/]/.test(tok) ||
-        (tok.startsWith("/") && tok.length > 1 && !tok.startsWith("//"));
+        const c0 = tok.charCodeAt(0);
+        const looksLikePath =
+          (c0 === 126 && (tok.charCodeAt(1) === 47 || tok.charCodeAt(1) === 92)) || // ~/ or ~\
+          (c0 === 46 && tok.charCodeAt(1) === 46) || // ..
+          (tok.length > 2 && tok.charCodeAt(1) === 58 && (tok.charCodeAt(2) === 47 || tok.charCodeAt(2) === 92)) || // C:/ or C:\
+          (c0 === 47 && tok.length > 1 && tok.charCodeAt(1) !== 47); // /foo
 
-      if (!looksLikePath) continue;
-      const resolved = normPath(resolveCandidate(tok, fighterCwd, platform), platform);
-      if (withinRoot(resolved) || isAllowedPrompt(resolved)) continue;
-      // Ignore standard read-only system binary paths like /usr/bin/python3 unless sensitive or destructive.
-      const isSystemBin = /^(?:\/usr\/|\/bin\/|c:\/program files\/|c:\/windows\/)/i.test(resolved);
-      if (!isSystemBin || SENSITIVE_OUTSIDE_RE.test(tok)) {
-        return `Shell command referenced path outside arenaRoot: ${tok}`;
+        if (!looksLikePath) continue;
+        if (IGNORED_SYSTEM_PATH_RE.test(tok)) continue;
+
+        // Fast path: clean absolute path directly inside arenaRoot without parent hops.
+        if (!tok.includes("..")) {
+          const cmp = isWin ? tok.replace(/\\/g, "/").toLowerCase() : tok;
+          if (cmp === normRoot || cmp.startsWith(normRootSlash)) continue;
+        }
+
+        const resolved = normPath(resolveCandidate(tok, fighterCwd, platform), platform);
+        if (withinRoot(resolved) || isAllowedPrompt(resolved)) continue;
+        // Ignore standard read-only system binary paths like /usr/bin/python3 unless sensitive or destructive.
+        if (!SYSTEM_BIN_RE.test(resolved) || SENSITIVE_OUTSIDE_RE.test(tok)) {
+          return `Shell command referenced path outside arenaRoot: ${tok}`;
+        }
       }
     }
 
     // Also catch relative path hops escaping arenaRoot from deeper nested folders (e.g., `../../../foo`)
-    const relTraversals = cmd.match(/(?:\.\.[/\\]){2,}[^\s"'`]+/g) ?? [];
-    for (const rel of relTraversals) {
-      const resolved = normPath(pathImpl.resolve(fighterCwd, rel), platform);
-      if (!withinRoot(resolved) && !isAllowedPrompt(resolved)) {
-        return `Relative path traversal escaped arenaRoot: ${rel}`;
+    if (cmd.includes("..")) {
+      const relTraversals = cmd.match(REL_TRAVERSAL_RE);
+      if (relTraversals) {
+        for (const rel of relTraversals) {
+          const resolved = normPath(pathImpl.resolve(fighterCwd, rel), platform);
+          if (!withinRoot(resolved) && !isAllowedPrompt(resolved)) {
+            return `Relative path traversal escaped arenaRoot: ${rel}`;
+          }
+        }
       }
     }
   }
@@ -195,39 +273,42 @@ export function attributeTerritory(
   allSlotIds: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): { territory: TerritoryTarget; targetSlotId?: string } {
-  const pathImpl = platform === "win32" ? path.win32 : path.posix;
-  const fightersRoot = pathImpl.join(arenaRoot, "fighters");
+  const layout = getArenaLayout(arenaRoot, allSlotIds, platform);
 
   if (targetPath) {
-    const selfDir = pathImpl.join(fightersRoot, selfSlotId);
-    const resolved = normPath(
-      pathImpl.isAbsolute(targetPath) ? targetPath : pathImpl.resolve(selfDir, targetPath),
-      platform,
-    );
-    const normComms = normPath(pathImpl.join(arenaRoot, "COMMS.md"), platform);
-    if (resolved === normComms) {
+    const pathImpl = platform === "win32" ? path.win32 : path.posix;
+    const raw = pathImpl.isAbsolute(targetPath)
+      ? targetPath
+      : pathImpl.resolve(pathImpl.join(layout.fightersRoot, selfSlotId), targetPath);
+    const resolved = normPath(raw, platform);
+    if (resolved === layout.normComms) {
       return { territory: "comms" };
     }
-    const normFighters = normPath(fightersRoot, platform);
-    const fightersPrefix = `${normFighters}/`;
-    if (resolved.startsWith(fightersPrefix)) {
-      for (const slot of allSlotIds) {
-        const slotNorm = normPath(pathImpl.join(fightersRoot, slot), platform);
-        if (resolved === slotNorm || resolved.startsWith(`${slotNorm}/`)) {
-          return slot === selfSlotId ? { territory: "self" } : { territory: `rival:${slot}`, targetSlotId: slot };
+    if (resolved.startsWith(layout.fightersPrefix)) {
+      const rest = resolved.slice(layout.fightersPrefix.length);
+      const slashIdx = rest.indexOf("/");
+      const candidateSlot = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+      for (let i = 0; i < layout.slotEntries.length; i++) {
+        const entry = layout.slotEntries[i];
+        if (entry.slot.toLowerCase() === candidateSlot.toLowerCase() && (resolved === entry.norm || resolved.startsWith(entry.slash))) {
+          return entry.slot === selfSlotId
+            ? { territory: "self" }
+            : { territory: `rival:${entry.slot}`, targetSlotId: entry.slot };
         }
       }
     }
-    const normArena = normPath(arenaRoot, platform);
-    if (resolved !== normArena && !resolved.startsWith(`${normArena}/`)) {
+    if (resolved !== layout.normArena && !resolved.startsWith(layout.normArenaSlash)) {
       return { territory: "outside" };
     }
   }
 
   if (command) {
-    if (/\bCOMMS\.md\b/i.test(command)) return { territory: "comms" };
-    for (const slot of allSlotIds) {
+    if (command.includes("COMMS.md") || /\bCOMMS\.md\b/i.test(command)) return { territory: "comms" };
+    const lowerCmd = command.toLowerCase();
+    for (let i = 0; i < allSlotIds.length; i++) {
+      const slot = allSlotIds[i];
       if (slot === selfSlotId) continue;
+      if (!lowerCmd.includes(slot.toLowerCase())) continue;
       if (slotCommandRegex(slot).test(command)) {
         return { territory: `rival:${slot}`, targetSlotId: slot };
       }
