@@ -30,10 +30,10 @@ The default clock runs for 90 seconds per round, over three rounds. **Match sett
 
 ## Choose the models
 
-1. In **Fighter roster → CLI accounts**, select **Find accounts**. This checks the four CLIs on the VS Code extension host and lists their models without starting a match. House bots can play integer puzzles offline without this step.
+1. **Fighter roster → CLI accounts** starts empty. Select **+ Add account** and choose an active CLI account or an existing profile. Battle Royale checks only the account you choose and remembers your selections in this workspace. House bots can play integer puzzles offline without this step.
 2. Select **Sign in** beside any provider you want to add. Finish the provider’s sign-in in the terminal or browser. The roster refreshes when the login terminal closes. If a CLI is missing, put it on PATH on the extension host and restart VS Code.
 3. Select **Fill seats** or choose each fighter’s model and effort yourself. The button fills house seats with the first listed model from each unused account. For code challenges it cycles through available accounts until all seats have a model. Each seat counts separately toward usage, even when it uses the same model. Check the picks before starting. Code challenges default to **I’ll judge**. Choose a connected judge to automate grading.
-4. **Save roster** remembers fighter choices in this workspace. After reopening VS Code, use **Find accounts** to reconnect. Older rosters using direct API or VS Code models need new model selections.
+4. **Save roster** remembers fighter choices in this workspace. After reopening VS Code, use **Refresh all** to reconnect only your selected accounts. Older rosters using direct API or VS Code models need new model selections.
 
 | Provider | CLI on PATH | Sign-in choices |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ The default clock runs for 90 seconds per round, over three rounds. **Match sett
 
 For a fast coding challenge, select **Quick model battle**, choose 2–12 connected models, enter a prompt and review the request limit. You get one 90-second tactical round with up to three requests per fighter. Grade the results in Debrief. Your setup draft and selected file stay out of this match.
 
-**+ Account** creates a separate Claude, Codex or Grok profile. Give it a short name, complete sign-in, then choose its models alongside the default account. The arena recognizes profile directories in `~/.claude-accounts`, `~/.codex-accounts` and `~/.grok-accounts`. Sign-in, discovery and requests use the selected profile’s CLI configuration directory. Antigravity uses its active Google account.
+**Remove** drops an account and its models from this workspace without deleting files or signing out. **Sign out** keeps the account listed and asks for confirmation before signing the CLI profile out across apps. To use a separate Claude, Codex or Grok login, choose **+ Add account → Create a separate profile**. Give it a short name, complete sign-in, then choose its models alongside the default account. The arena recognizes profile directories in `~/.claude-accounts`, `~/.codex-accounts` and `~/.grok-accounts`. Sign-in, discovery and requests use the selected profile’s CLI configuration directory. Antigravity uses its active Google account.
 
 Expand an account to view remaining quota and reset times when the CLI reports them. **Refresh all** updates these readings. A missing reading means the limit is unknown. Signing into the default account also affects other uses of that CLI. Keep the same accounts active throughout a match. The masked Codex key prompt passes the key to Codex login over standard input. Profile names and sign-in addresses stay out of exported match data unless you include them in fighter names or match content.
 

@@ -20,6 +20,7 @@ test("real CLIs submit a formula to separate VM seats", {
   ].filter(([provider]) => !only || provider === only);
   assert.ok(choices.length, "Choose a known CLI");
   try {
+    for (const [provider] of choices) gateway.add(provider);
     await Promise.all(choices.map(([provider]) => gateway.refresh(provider, () => {})));
     const roster = choices.map(([label, id, effort]) =>
       ({ label, model: "cli:" + label + ":" + id, effort, persona: "speedrunner" }));
