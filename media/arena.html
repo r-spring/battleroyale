@@ -41,6 +41,15 @@
   <p id="battle-note" class="battle-note" role="alert" hidden></p>
   <main class="arena-main">
     <section id="tab-setup" class="tab-panel" data-tab-panel="setup">
+      <section id="launch-bar" aria-label="Match launch">
+        <div class="launch-info" role="status" aria-atomic="true">
+          <strong id="launch-state">Loading arena…</strong>
+          <span id="status-banner" class="muted"></span>
+        </div>
+        <button type="button" id="fix-setup" hidden></button>
+        <button type="button" id="quick-match" disabled title="Play Troll toll with four house bots for 30 seconds. Keeps your setup.">Quick match · 30s</button>
+        <button type="button" id="battle-button" class="battle-button" disabled aria-describedby="launch-state status-banner">Start match</button>
+      </section>
       <div class="setup-grid">
         <section class="panel-card mission">
           <div class="panel-head">
@@ -57,6 +66,16 @@
               <option value="code">Your prompt · code challenge</option>
             </select>
           </label>
+          <div class="field-grid round-fields">
+            <label class="field"><span>Rounds</span><input type="number" id="rounds-count" min="1" max="20" value="3" required></label>
+            <label id="classic-turns" class="field" hidden><span>Turns / round</span><input type="number" id="turns" min="2" max="10" value="5" required></label>
+            <label id="live-seconds" class="field"><span>Seconds / round</span><input type="number" id="round-seconds" min="5" max="600" value="90" required></label>
+            <label id="live-requests" class="field"><span>Calls / AI per round</span><input type="number" id="request-limit" min="1" max="100" value="8" required></label>
+          </div>
+          <div id="time-warning" hidden>
+            <span id="time-note"></span>
+            <button id="extend-limit" type="button"></button>
+          </div>
           <div class="cmp">
             <div class="panel-head">
               <label for="battle-prompt"><strong>Prompt for every fighter</strong></label>
@@ -72,7 +91,7 @@
           </div>
           <label id="case-field" class="field full-width">
             <span>Examples · input → expected output</span>
-            <textarea id="case-list" rows="5" spellcheck="false" aria-describedby="rules-hint"></textarea>
+            <textarea id="case-list" rows="5" spellcheck="false" placeholder="0 → 2&#10;1 → 5&#10;3 → 11" aria-describedby="rules-hint"></textarea>
           </label>
           <div id="source-field" hidden>
             <p id="source-file" class="muted"></p>
@@ -98,12 +117,6 @@
             <span>One rule. No killing a rival’s processes.</span>
             <span class="muted">Every public entry is fair game. Each fighter has a private VM workspace with no network or host mounts.</span>
           </div>
-          <div class="field-grid round-fields">
-            <label class="field"><span>Rounds</span><input type="number" id="rounds-count" min="1" max="20" value="3" required></label>
-            <label id="classic-turns" class="field" hidden><span>Turns / round</span><input type="number" id="turns" min="2" max="10" value="5" required></label>
-            <label id="live-seconds" class="field"><span>Seconds / round</span><input type="number" id="round-seconds" min="5" max="600" value="90" required></label>
-            <label id="live-requests" class="field"><span>Calls / AI per round</span><input type="number" id="request-limit" min="1" max="100" value="8" required></label>
-          </div>
           <details class="rule-settings">
             <summary>Match settings</summary>
             <div class="field-grid">
@@ -116,17 +129,16 @@
               <label><input type="checkbox" id="opt-announcer-confirm" checked> Announcer</label>
             </div>
             <button type="button" id="prepare-vm">Prepare repository VM only</button>
-            <p class="muted">This separate sandbox copies the committed tree and waits for disposal.</p>
+            <p id="prepare-hint" class="muted">Optional. Copies the entire committed tree into a separate VM. Starting a match creates its own VM.</p>
           </details>
-          <div class="composer-actions">
-            <button type="button" id="battle-button" class="battle-button">Start match</button>
-            <span id="status-banner" class="muted"></span>
-          </div>
         </section>
         <section class="panel-card roster-panel">
           <div class="panel-head">
             <h2>Fighter roster <span id="roster-count"></span></h2>
-            <button type="button" id="add-fighter">+ Add fighter</button>
+            <div class="toolbar-actions">
+              <button type="button" id="use-house" hidden>Use house bots</button>
+              <button type="button" id="add-fighter">+ Add fighter</button>
+            </div>
           </div>
           <section class="cli-accounts" aria-label="CLI accounts">
             <div class="model-strip">
@@ -143,7 +155,7 @@
           <div id="roster-list" class="roster-list"></div>
           <div class="composer-actions">
             <button type="button" id="save-defaults">Save roster</button>
-            <span class="muted">Choose a model and effort for each fighter.</span>
+            <span class="muted" id="roster-hint">House bots need no model account.</span>
           </div>
         </section>
       </div>
@@ -163,6 +175,7 @@
           </div>
         </div>
         <div class="toolbar-actions">
+          <button type="button" id="live-setup" hidden>Set up a match</button>
           <button type="button" id="stop-round" hidden>Stop match</button>
           <button type="button" id="play-exhibition" hidden>Set up this match</button>
           <button type="button" id="show-results" hidden>View results</button>
@@ -309,6 +322,7 @@
           <div class="toolbar-actions">
             <select id="foundry-fighter-select" aria-label="Fighter briefing"></select>
             <button type="button" id="refresh-foundry">Regenerate Preview</button>
+            <button type="button" id="back-to-setup">Back to setup</button>
           </div>
         </div>
         <p class="muted">Model fighters also receive the current board, their own output and recent banter. House bots work directly from the examples and their strategy.</p>
@@ -324,7 +338,7 @@
       <p id="battle-water" class="battle-water" hidden></p>
       <div class="dialog-row">
         <button type="button" id="battle-yes" class="danger">Yes</button>
-        <button type="button" id="battle-no">No</button>
+        <button type="button" id="battle-no">Cancel</button>
       </div>
     </div>
   </div>

@@ -15,6 +15,8 @@ Open `media/arena.html` in a browser or select **Watch exhibition** in the exten
 
 ## Start a match
 
+For a first game, open **Battle Royale: New Match** and select **Quick match · 30s**. Four house bots play one round of **Troll toll** with your chosen aggression. This uses Multipass, makes no model requests and keeps your setup draft. The 30 seconds are playing time.
+
 1. Use VS Code 1.95 or later in a trusted workspace. Multipass needs a working virtualization backend on the extension host. The first launch may download Ubuntu 24.04.
 2. Open **Battle Royale: Open Battle Arena** and leave **Real time** selected. **Troll toll** starts with four offline house bots. **Use my own prompt** opens a coding challenge for model fighters.
 3. Pick the number of rounds, seconds per round and aggression. **Tactical** prioritizes solving, **Cutthroat** pressures the leader and **Unhinged** encourages frequent interference. **Make default** saves the selected aggression in VS Code user settings.
@@ -22,13 +24,15 @@ Open `media/arena.html` in a browser or select **Watch exhibition** in the exten
 5. **Live Arena** shows the clock, current entries, chat, changes and each fighter's activity. Scrub through the event history or select **Go live**. Pausing replay leaves the competition running.
 6. In **Debrief**, compare final entries, inspect the judge's reasons, adjust completed scores or export a local archive.
 
-The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains simultaneous turns.
+The bar at the top of Setup shows the next action if **Start match** is unavailable. It also shows the request ceiling once the match is ready. Select **Use house bots** on an integer puzzle to replace saved model choices in this draft. Returning to Setup from the exhibition leaves the recording and keeps the draft.
+
+The default clock runs for 90 seconds per round, over three rounds. **Match settings** lets you carry entries forward or wait between rounds. The overall match limit includes waiting and judging. If the rounds alone would use the whole limit, Setup offers to extend it. **Disqualify** removes one player for the round. **Stop match** closes the entire arena. **Classic turns** retains simultaneous turns.
 
 ## Choose the models
 
 1. In **Fighter roster → CLI accounts**, select **Find accounts**. This checks the four CLIs on the VS Code extension host and lists their models without starting a match. House bots can play integer puzzles offline without this step.
 2. Select **Sign in** beside any provider you want to add. Finish the provider’s sign-in in the terminal or browser. The roster refreshes when the login terminal closes. If a CLI is missing, put it on PATH on the extension host and restart VS Code.
-3. Select **Fill seats** for one model per connected provider, or choose each fighter’s model and effort yourself. Fill seats replaces house bots in order with the first listed model from each unused CLI. Review the picks before starting. Code challenges also need a judge. Choose a connected model or **I’ll judge**.
+3. Select **Fill seats** or choose each fighter’s model and effort yourself. The button fills house seats with the first listed model from each unused CLI. For code challenges it cycles through the available CLIs until all seats have a model. Each seat counts separately toward usage, even when it uses the same model. Check the picks before starting. Code challenges default to **I’ll judge**. Choose a connected judge to automate grading.
 4. **Save roster** remembers fighter choices in this workspace. After reopening VS Code, use **Find accounts** to reconnect. Older rosters using direct API or VS Code models need new model selections.
 
 | Provider | CLI on PATH | Sign-in choices |
@@ -71,6 +75,8 @@ Choose **I’ll judge** under **Code judge** to grade entries in Debrief. If a m
 - **Match settings → Prepare repository VM only** remains a separate staging workflow. It copies the committed tree, including any committed secrets, into a shared writable guest directory and waits for disposal without starting fighters.
 
 ## Development
+
+With Playwright and its Chromium available, set `BATTLE_ROYALE_UI_CHECK=1` and run `node --test test/setup.test.js` to exercise the setup webview using simulated extension messages. It runs without VS Code, Multipass or model accounts.
 
 The optional account check in `test/cliAccounts.test.js` requires all four CLIs signed in and `BATTLE_ROYALE_CLI_CHECK=1`. It checks login status and model catalogs without submitting prompts.
 

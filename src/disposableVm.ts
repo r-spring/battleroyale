@@ -135,8 +135,8 @@ export async function withDisposableVm(
   let claimed = false;
 
   if (standby) {
-    status("Claiming pre-warmed disposable VM…");
     const warmName = await standby.claim(signal).catch(() => undefined);
+    if (!warmName) signal?.throwIfAborted();
     if (warmName) {
       name = warmName;
       claimed = true;

@@ -14,6 +14,7 @@ import { BattleRoyaleOrchestrator } from "./tournament";
 import type { ArenaProvider, ArenaSnapshot, MatchState } from "./types";
 import { withoutActions } from "./liveView";
 import { VmStandbyPool } from "./vmPool";
+import { findProgram } from "./program";
 import { arenaHtml } from "./webviewHtml";
 
 const CONFIG_SECTION = "battleRoyale";
@@ -70,8 +71,9 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
     if (!element) {
       const matches = this.orchestrator.getAllMatches();
       if (!matches.length) {
-        const empty = new MatchTreeItem("No matches yet — click Open Battle Arena", vscode.TreeItemCollapsibleState.None);
-        empty.command = { command: "battleRoyale.openArena", title: "Open Battle Arena" };
+        const empty = new MatchTreeItem("Set up your first match", vscode.TreeItemCollapsibleState.None);
+        empty.iconPath = new vscode.ThemeIcon("add");
+        empty.command = { command: "battleRoyale.newMatch", title: "New Match" };
         return [empty];
       }
       return matches.map((m) => {
@@ -132,6 +134,9 @@ class BattleRoyaleSidebarProvider implements vscode.TreeDataProvider<MatchTreeIt
 
 class BattleArenaController {
   private panel: vscode.WebviewPanel | undefined;
+  private panelReady = false;
+  private pendingView?: "setup" | "live" | "debrief";
+  private readonly hasMultipass = !!findProgram("multipass");
   private readonly gateway = new ModelGateway();
   private source?: SourceEntry;
   private readonly loginTerminals = new Set<vscode.Terminal>();
@@ -160,6 +165,7 @@ class BattleArenaController {
       readStandbyLease: () => this.context.workspaceState.get<string>(this.standbyKey),
       writeStandbyLease: name => this.context.workspaceState.update(this.standbyKey, name),
       isEnabled: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("warmVmPool", true),
+      onStateChange: () => this.postSnapshot(true),
     });
     this.orchestrator.on("change", () => {
       this.stateVersion++;
@@ -173,15 +179,18 @@ class BattleArenaController {
   }
 
   async initialize(): Promise<void> {
-    const [repo] = await Promise.all([
-      vscode.workspace.workspaceFolders?.length ? isGitRepo(this.workspaceRoot) : Promise.resolve(false),
+    await Promise.all([
       this.orchestrator.init(),
       this.vmPool.reapOrphan(),
     ]);
-    this.isRepo = repo;
     const previous = this.context.workspaceState.get<string>(this.leaseKey);
     if (previous) this.vmMessage = `Previous VM ${previous} needs disposal before preparing another arena.`;
     this.stateVersion++;
+  }
+
+  private async refreshRepo(): Promise<void> {
+    this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot)
+      && await currentHead(this.workspaceRoot).then(head => !!head.commit, () => false);
   }
 
   syncWarmPool(): void {
@@ -259,8 +268,16 @@ class BattleArenaController {
     this.postSnapshot(true);
   }
 
+  private selectMatch(matchId: string): void {
+    const match = this.orchestrator.getMatch(matchId);
+    if (!match) return;
+    this.orchestrator.setActiveMatch(matchId);
+    this.pendingView = matchId === this.liveId || match.status === "running" ? "live" : "debrief";
+  }
+
   open(matchId?: string, revealColumn = vscode.ViewColumn.One): void {
-    if (matchId) this.orchestrator.setActiveMatch(matchId);
+    if (matchId) this.selectMatch(matchId);
+    else if (!this.pendingView && !this.panel && this.liveId) this.selectMatch(this.liveId);
     if (this.panel) {
       this.panel.reveal(revealColumn);
       this.postSnapshot(true);
@@ -286,13 +303,15 @@ class BattleArenaController {
     panel.onDidDispose(() => {
       if (this.panel === panel) {
         this.panel = undefined;
+        this.panelReady = false;
+        this.pendingView = undefined;
         this.lastPostedVersion = 0;
         this.sentRevisions = { matchId: "", count: 0 };
       }
     });
 
     webview.onDidReceiveMessage((msg: Record<string, unknown>) => {
-      void this.handleMessage(msg);
+      if (this.panel === panel) void this.handleMessage(msg);
     });
 
     this.panel = panel;
@@ -304,8 +323,8 @@ class BattleArenaController {
   }
 
   showSetup(): void {
+    this.pendingView = "setup";
     this.open();
-    void this.panel?.webview.postMessage({ type: "showSetup" });
   }
 
   private scheduleSnapshot(): void {
@@ -318,7 +337,7 @@ class BattleArenaController {
   }
 
   postSnapshot(force = false): void {
-    if (!this.panel) return;
+    if (!this.panel || !this.panelReady) return;
     if (force) this.stateVersion++;
     if (!force && this.stateVersion === this.lastPostedVersion) return;
     const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
@@ -346,6 +365,8 @@ class BattleArenaController {
       workspaceRoot: this.workspaceRoot,
       arenaVm: {
         message: this.vmMessage,
+        available: this.hasMultipass,
+        standby: this.vmPool.state,
         busy: !!this.vmTask,
         name: this.context.workspaceState.get<string>(this.leaseKey),
         matchId: this.liveId,
@@ -379,18 +400,20 @@ class BattleArenaController {
     };
 
     this.lastPostedVersion = this.stateVersion;
-    void this.panel.webview.postMessage(
-      revisionsDelta ? { type: "snapshot", snapshot: snap, revisionsDelta } : { type: "snapshot", snapshot: snap },
-    );
+    void this.panel.webview.postMessage({ type: "snapshot", snapshot: snap, revisionsDelta, view: this.pendingView });
+    this.pendingView = undefined;
   }
 
   private async handleMessage(msg: Record<string, unknown>): Promise<void> {
     const type = typeof msg.type === "string" ? msg.type : "";
     try {
       if (type === "ready") {
-        this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot);
+        this.panelReady = true;
         this.sentRevisions = { matchId: "", count: 0 };
         this.postSnapshot(true);
+        const previous = this.isRepo;
+        await this.refreshRepo();
+        if (previous !== this.isRepo) this.postSnapshot(true);
         return;
       }
 
@@ -410,7 +433,8 @@ class BattleArenaController {
       }
 
       if (type === "selectMatch" && typeof msg.matchId === "string") {
-        this.orchestrator.setActiveMatch(msg.matchId);
+        this.selectMatch(msg.matchId);
+        this.postSnapshot(true);
         return;
       }
 
@@ -555,14 +579,14 @@ class BattleArenaController {
       }
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
-      void this.panel?.webview.postMessage({ type: "error", text });
+      void this.panel?.webview.postMessage({ type: "error", action: type, text });
       void vscode.window.showErrorMessage(`Battle Royale: ${text}`);
     }
   }
 
   private async launch(config: BoutInput, prepareOnly: boolean): Promise<void> {
     if (this.vmTask || this.context.workspaceState.get(this.leaseKey)) throw new Error("Close the current arena VM first.");
-    if (this.gateway.connecting) throw new Error("Finish CLI sign-in and model discovery first.");
+    if (!this.hasMultipass) throw new Error("Install Multipass on the extension host and restart VS Code.");
     if (prepareOnly && !this.isRepo) throw new Error("Open a Git repository to prepare its VM.");
     const match = prepareOnly ? undefined : createBout(config, this.gateway.catalog(), this.source);
     const stop = new AbortController();
@@ -571,7 +595,7 @@ class BattleArenaController {
       this.vmMessage = message;
       this.postSnapshot(true);
     };
-    const task = (async () => {
+    const task = Promise.resolve().then(async () => {
       if (match && requestBudget(match)) {
         const models = new Set([...match.config.roster.map(f => f.model), match.bout!.judgeId]);
         const names = this.gateway.catalog(true).filter(m => models.has(m.id)).map(m => m.name).join(", ");
@@ -582,17 +606,21 @@ class BattleArenaController {
             ? "Fighters run unattended commands in isolated VM workspaces and receive their own command output. They can edit every public entry. " : ""}Each CLI uses its active account. Keep it signed in during play. Provider usage may be billed.` },
           "Start match",
         );
-        if (approved !== "Start match") return;
+        if (approved !== "Start match") {
+          status("Match cancelled. Your setup is unchanged.");
+          return;
+        }
       }
       const head = prepareOnly ? await currentHead(this.workspaceRoot) : undefined;
       const minutes = config.roundTimeoutMinutes;
       if (stop.signal.aborted) return;
-      this.liveId = match?.config.id;
-      if (match) this.orchestrator.recordBout(match);
+      status(this.vmPool.state === "warming"
+        ? "Waiting for Ubuntu to start. The first download can take several minutes…"
+        : "Preparing the arena…");
       await withDisposableVm({
         assets: this.context.asAbsolutePath("vm"), workspace: this.workspaceRoot,
         fighters: config.roster.length, minutes, commit: head?.commit, signal: stop.signal,
-        standby: this.vmPool,
+        standby: this.vmPool.state === "idle" ? undefined : this.vmPool,
         lease: name => this.context.workspaceState.update(this.leaseKey, name),
         status,
       }, async name => {
@@ -603,6 +631,8 @@ class BattleArenaController {
             await new Promise<void>(resolve => stop.signal.addEventListener("abort", () => resolve(), { once: true }));
             return;
           }
+          this.liveId = match.config.id;
+          this.orchestrator.recordBout(match);
           status(`Arena ready · ${config.roster.length} fighters · ${minutes} min limit`);
           await playBout(match, {
             signal: stop.signal, publish: state => this.orchestrator.recordBout(state),
@@ -625,12 +655,13 @@ class BattleArenaController {
           if (!stop.signal.aborted) stop.abort();
         }
       });
-    })();
+    });
     this.vmTask = task;
-    status("Preparing the arena…");
+    status(match && requestBudget(match) ? "Review model use in VS Code to continue…" : "Preparing the arena…");
     try {
       await task;
-      this.vmMessage = match?.status === "completed" ? "VM disposed. Replay and entries saved." : "Arena closed.";
+      if (match?.status === "completed") this.vmMessage = "VM disposed. Replay and entries saved.";
+      else if (!match || this.liveId || stop.signal.aborted) this.vmMessage = "Arena closed.";
     } catch (err) {
       const cancelled = stop.signal.aborted && (err === stop.signal.reason || (err instanceof Error && err.name === "AbortError"));
       const message = cancelled ? stop.signal.reason.message : err instanceof Error ? err.message : String(err);

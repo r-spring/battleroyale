@@ -50,6 +50,13 @@
   const optAnnouncerConfirm = document.getElementById("opt-announcer-confirm");
   const optAutoAdvance = document.getElementById("opt-auto-advance");
   const battleButton = document.getElementById("battle-button");
+  const quickMatch = document.getElementById("quick-match");
+  const useHouse = document.getElementById("use-house");
+  const launchState = document.getElementById("launch-state");
+  const fixSetup = document.getElementById("fix-setup");
+  const timeWarning = document.getElementById("time-warning");
+  const extendLimit = document.getElementById("extend-limit");
+  const liveSetup = document.getElementById("live-setup");
   const closeVm = document.getElementById("close-vm");
   const vmStatus = document.getElementById("vm-status");
   const saveDefaultsBtn = document.getElementById("save-defaults");
@@ -117,7 +124,8 @@
   let highlightKey = "";
   let demoMatch = null;
   let battleStep = 0;
-  let preparingOnly = false;
+  let pendingLaunch;
+  let launching = false;
   let playback;
   let cursor = null;
   let viewedRound = "";
@@ -143,24 +151,27 @@
   const providerColorCache = new Map();
   let providerColorTheme = "";
 
-  const presets = {
-    tolls: ["A bridge troll charges 3 coins per goat plus a 2-coin hat fee. Write the total for x goats.", "0 → 2\n1 → 5\n3 → 11\n5 → 17\n12 → 38"],
+  const quickPuzzle = ["A bridge troll charges 3 coins per goat plus a 2-coin hat fee. Write the total for x goats.", "0 → 2\n1 → 5\n3 → 11\n5 → 17\n12 → 38"];
+  const originalPresets = {
+    tolls: quickPuzzle,
     stairs: ["Kevin builds a staircase with 1 block on step one, 2 on step two, and so on. Count the blocks for x steps.", "0 → 0\n1 → 1\n2 → 3\n4 → 10\n7 → 28"],
     snacks: ["A raccoon takes every fourth donut. How many survive from a box of x donuts?", "1 → 1\n3 → 3\n4 → 3\n8 → 6\n11 → 9"],
     formula: ["", ""],
     code: ["", ""],
   };
+  const presets = { ...originalPresets };
   const styles = [
     ["ruthless-generalist", "All-rounder"], ["chaos-saboteur", "Chaos saboteur"],
     ["fortress-engineer", "Fortress engineer"], ["speedrunner", "Speedrunner"], ["spy-counterintel", "Spy"],
   ];
   let snapshot = { matches: [], accounts: [], models: [], arenaVm: {}, isGitRepo: false };
-  let rosterDraft = [
+  const houseRoster = [
     { label: "Sir Plus", model: "local", persona: "speedrunner" },
     { label: "Bug Duchess", model: "local", persona: "chaos-saboteur" },
     { label: "Captain Cache", model: "local", persona: "fortress-engineer" },
     { label: "Copy Cat", model: "local", persona: "spy-counterintel" },
   ];
+  let rosterDraft = structuredClone(houseRoster);
 
   // Adapted from Entomatical media/board/form.js (setChoices and grow),
   // e234ab5b5025db2c75466513dfb422f8f85bb8a4, GPL-3.0. Preserve open menus
@@ -198,7 +209,6 @@
     const code = challenge.value === "code";
     document.getElementById("classic-turns").hidden = live;
     document.getElementById("live-seconds").hidden = !live;
-    document.getElementById("live-requests").hidden = !live;
     document.getElementById("arena-permissions").hidden = !live;
     document.getElementById("aggression-note").textContent = ({
       tactical: "Solve first. Interfere only with a clear advantage.",
@@ -229,8 +239,14 @@
   }
 
   function switchTab(tab) {
+    if (tab === "setup" && demoMatch) {
+      demoMatch = null;
+      demoToggle.textContent = "Watch exhibition";
+      renderAll();
+    }
     if (tab !== "live") stopPlayback();
     activeTab = tab;
+    showMatchSelection();
     tabButtons.forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
     tabPanels.forEach((p) => {
       p.hidden = p.dataset.tabPanel !== tab;
@@ -239,6 +255,7 @@
     if (tab === "debrief" && dirtyTabs.debrief) renderDebrief(currentMatch());
     if (tab === "foundry") requestPromptPreview();
     if (tab === "setup") growPrompt();
+    window.scrollTo(0, 0);
   }
 
   function switchFeedTab(feed) {
@@ -269,6 +286,16 @@
     return demoMatch || snapshot.activeMatch || null;
   }
 
+  function showMatchSelection() {
+    const match = currentMatch();
+    const browsing = activeTab === "live" || activeTab === "debrief";
+    roundBadge.textContent = match && browsing ? `R${match.currentRound}/${match.config.rounds} · ${match.status}` : "Setup";
+    const list = (snapshot.matches || []).map(m => [m.id, `${m.title} (R${m.currentRound}/${m.totalRounds})`]);
+    matchSelect.hidden = !list.length || !!demoMatch;
+    if (!browsing) list.unshift(["", "Open a match…"]);
+    selectOptions(matchSelect, list, browsing ? match?.config.id : "");
+  }
+
   function buildPayloadFromForm() {
     const preset = challenge.value;
     return {
@@ -284,6 +311,12 @@
   }
 
   function requestPromptPreview() {
+    const issue = setupIssue();
+    if (issue) {
+      foundryPreview.textContent = issue.reason;
+      return;
+    }
+    foundryPreview.textContent = "Preparing briefing…";
     const seat = Number(foundryFighterSelect.value) || 1;
     vscode.postMessage({ type: "previewPrompt", config: buildPayloadFromForm(), seat });
   }
@@ -300,7 +333,11 @@
     resetModeEl.checked = s.roundResetMode === "carry-over";
     optAnnouncerConfirm.checked = s.announcerConfirm;
     optAutoAdvance.checked = s.autoAdvanceRounds;
-    if (Array.isArray(s.roster) && s.roster.length >= 2) rosterDraft = s.roster.map(f => ({ ...f }));
+    if (Array.isArray(s.roster) && s.roster.length >= 2 && s.roster.length <= 12) {
+      rosterDraft = s.roster.map(f => ({
+        ...f, persona: styles.some(([id]) => id === f.persona) ? f.persona : styles[0][0],
+      }));
+    }
   }
 
   function modelOptions() {
@@ -341,12 +378,109 @@
     }));
   }
 
-  // Leave explicit picks alone. Choose one listed model per unused CLI for open seats.
+  // Keep explicit choices. Code requires a model in every seat, even with one CLI.
   function suggestions() {
     const used = new Set(rosterDraft.map(f => snapshot.models.find(m => m.id === f.model)?.provider));
-    const available = (snapshot.accounts || []).filter(a => a.state === "ready" && !used.has(a.provider))
+    const available = (snapshot.accounts || []).filter(a => a.state === "ready")
       .map(a => snapshot.models.find(m => m.provider === a.provider)).filter(Boolean);
-    return available.slice(0, rosterDraft.filter(f => f.model === "local").length);
+    const open = rosterDraft.filter(f => f.model === "local").length;
+    const picks = available.filter(m => !used.has(m.provider)).slice(0, open);
+    if (challenge.value === "code" && available.length) {
+      const cycle = [...available.filter(m => used.has(m.provider)), ...available.filter(m => !used.has(m.provider))];
+      for (let i = 0; picks.length < open; i++) picks.push(cycle[i % cycle.length]);
+    }
+    return picks;
+  }
+
+  function focusField(target) {
+    const details = target.closest("details");
+    if (details) details.open = true;
+    target.scrollIntoView({ block: "center" });
+    target.focus({ preventScroll: true });
+  }
+
+  function exampleError() {
+    const lines = examples.value.trim().split(/\r?\n/);
+    if (lines.length < 2 || lines.length > 20) return "Enter 2–20 examples, one pair per line.";
+    const seen = new Set();
+    for (const [i, line] of lines.entries()) {
+      const pair = /^\s*(-?\d+)\s*(?:->|,|→)\s*(-?\d+)\s*$/.exec(line);
+      if (!pair) return `Example ${i + 1} needs two integers, like 3 → 7.`;
+      const x = Number(pair[1]);
+      if (Math.abs(x) > 10000) return `Example ${i + 1} needs an input from −10,000 to 10,000.`;
+      if (Math.abs(Number(pair[2])) > 1000000) return `Example ${i + 1} needs an output from −1,000,000 to 1,000,000.`;
+      if (seen.has(x)) return `Example ${i + 1} repeats input ${x}. Use distinct inputs.`;
+      seen.add(x);
+    }
+  }
+
+  function nameIssue() {
+    const names = new Set();
+    for (const [i, fighter] of rosterDraft.entries()) {
+      const name = fighter.label.trim().toLowerCase();
+      if (!name || name.length > 32 || names.has(name)) {
+        return { reason: `Give fighter ${i + 1} a unique name of 1–32 characters.`,
+          target: rosterList.children[i].querySelector("input"), action: "Edit name" };
+      }
+      names.add(name);
+    }
+  }
+
+  function setupIssue() {
+    if (!battlePromptEl.value.trim()) return { reason: "Describe what the fighters should do.", target: battlePromptEl, action: "Write prompt" };
+    const code = challenge.value === "code";
+    const error = !code && exampleError();
+    if (error) return { reason: error, target: examples, action: "Edit examples" };
+    for (const input of [roundsCountEl, roundTimeoutEl, ...(mode.value === "live" ? [seconds, requestLimit] : [turns])]) {
+      if (!input.validity.valid) return {
+        reason: `${input.labels[0].textContent.trim()} needs a whole number from ${input.min} to ${input.max}.`,
+        target: input, action: "Edit limit",
+      };
+    }
+    const invalidName = nameIssue();
+    if (invalidName) return invalidName;
+    const missing = rosterDraft.findIndex(f => f.model === "local" ? code : !snapshot.models.some(m => m.id === f.model));
+    if (missing !== -1) {
+      const fighter = rosterDraft[missing];
+      const target = rosterList.children[missing].querySelector(".field select");
+      if (snapshot.connecting) return { reason: "Waiting for models. Finish any open sign-in terminal." };
+      if (fighter.model === "local" && !fillSeats.hidden) {
+        return { reason: "Code challenges need a model in every seat.", target, action: fillSeats.textContent, run: () => fillSeats.click() };
+      }
+      if (!snapshot.models.length) {
+        const unchecked = snapshot.accounts?.some(a => a.state === "unchecked");
+        return { reason: code ? "Connect a CLI to play a code challenge." : "Reconnect saved models or use house bots.",
+          action: unchecked ? "Find accounts" : "View accounts",
+          run: () => { focusField(refreshCatalogBtn); if (unchecked) refreshCatalogBtn.click(); } };
+      }
+      return { reason: `Choose a connected model for ${fighter.label}.`, target, action: "Choose model" };
+    }
+    if (code && judgeModelEl.value !== "manual" && !snapshot.models.some(m => m.id === judgeModelEl.value)) {
+      return { reason: "Reconnect your judge or choose I’ll judge.", target: judgeModelEl, action: "Choose judge" };
+    }
+  }
+
+  function launchIssue() {
+    const vm = snapshot.arenaVm;
+    if (!settingsInitialized) return { reason: "Loading arena…" };
+    if (launching) return { reason: "Starting… Check VS Code for any confirmation." };
+    if (vm.busy || vm.name) {
+      if (vm.matchId) return { reason: "A match is in progress.", action: "View match", run: () => openMatch(vm.matchId) };
+      return { reason: vm.message || "Dispose of the current VM first.", action: "View VM", run: () => focusField(closeVm) };
+    }
+    if (vm.available === false) return {
+      reason: "Install Multipass on the extension host and restart VS Code.",
+      action: "Watch exhibition", run: toggleDemo,
+    };
+    return setupIssue();
+  }
+
+  function usageSummary(config) {
+    const ai = config.roster.filter(p => p.model !== "local").length;
+    const calls = (ai * (config.requests ?? config.turns) + (config.kind === "code" && config.judgeId !== "manual" ? 1 : 0)) * config.rounds;
+    const usage = calls ? `Up to ${calls} CLI requests` : "House bots · No model calls";
+    const length = config.seconds ? `${config.seconds}s` : `${config.turns} turns`;
+    return `${config.roster.length} fighters · ${config.rounds} × ${length} · ${usage}`;
   }
 
   function updateBudget() {
@@ -354,17 +488,40 @@
     fillSeats.hidden = !picks.length || !!snapshot.connecting || !!snapshot.arenaVm.busy;
     fillSeats.textContent = `Fill ${picks.length} seat${picks.length === 1 ? "" : "s"}`;
     fillSeats.title = "Replace house bots with " + picks.map(m => m.name).join(", ");
-    const count = rosterDraft.filter(p => p.model !== "local").length;
-    const calls = (count * Number(mode.value === "live" ? requestLimit.value : turns.value) + (challenge.value === "code" && judgeModelEl.value !== "manual" ? 1 : 0)) * Number(roundsCountEl.value);
-    const usage = calls ? `Up to ${calls} CLI requests` : "Offline · no model charges";
-    statusBanner.textContent = `${rosterDraft.length} fighters · ${usage}`;
-    const code = challenge.value === "code";
-    const unavailable = rosterDraft.some(p => p.model === "local" ? code : !snapshot.models.some(m => m.id === p.model));
-    battleButton.disabled = !settingsInitialized || !!snapshot.connecting || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name || demoMatch);
-    if (unavailable) statusBanner.textContent = code ? "Connect models and choose a model for every fighter." : "Reconnect models or switch to house bots.";
-    const needsJudge = code && judgeModelEl.value !== "manual" && !snapshot.models.some(m => m.id === judgeModelEl.value);
-    if (!unavailable && needsJudge) statusBanner.textContent = "Choose a judge or reconnect the judge’s CLI.";
-    battleButton.disabled ||= unavailable || needsJudge;
+    const vm = snapshot.arenaVm;
+    const config = buildPayloadFromForm();
+    const code = config.kind === "code";
+    const hasModels = rosterDraft.some(p => p.model !== "local");
+    useHouse.hidden = code || !hasModels;
+    document.getElementById("live-requests").hidden = mode.value !== "live" || (!code && !hasModels && requestLimit.validity.valid);
+    document.getElementById("roster-hint").textContent = code
+      ? "One model can play several seats. Each seat has its own request limit."
+      : "House bots need no model account. Choose a model to add an AI fighter.";
+    const issue = launchIssue();
+    const blocked = !settingsInitialized || launching || vm.busy || vm.name || vm.available === false;
+    quickMatch.disabled = !!blocked;
+    prepareButton.disabled = !!blocked || !snapshot.isGitRepo || !roundTimeoutEl.validity.valid;
+    saveDefaultsBtn.disabled = !settingsInitialized || !!nameIssue() || (code && rosterDraft.some(p => p.model === "local"));
+    battleButton.disabled = !!issue;
+    document.getElementById("launch-bar").toggleAttribute("data-blocked", !!issue);
+    const vmHint = vm.standby === "ready" ? "VM ready" : vm.standby === "warming" ? "VM warming up" : "Starts a disposable VM";
+    const headline = issue?.reason || `${config.title || (code ? "Code challenge" : "Integer puzzle")} · ${vmHint}`;
+    const summary = issue ? (blocked ? "" : "Quick match uses four house bots and keeps your setup.") : usageSummary(config);
+    if (launchState.textContent !== headline) launchState.textContent = headline;
+    if (statusBanner.textContent !== summary) statusBanner.textContent = summary;
+    fixSetup.hidden = !issue?.action;
+    fixSetup.textContent = issue?.action || "";
+    const invalid = document.querySelector('#tab-setup [aria-invalid="true"]');
+    if (invalid !== issue?.target) {
+      invalid?.removeAttribute("aria-invalid");
+      issue?.target?.setAttribute("aria-invalid", "true");
+    }
+    const duration = config.rounds * (config.seconds || 0);
+    timeWarning.hidden = !duration || !config.roundTimeoutMinutes || duration < config.roundTimeoutMinutes * 60;
+    if (!timeWarning.hidden) {
+      document.getElementById("time-note").textContent = `The ${config.roundTimeoutMinutes} min limit can cut this match short. Allow extra time for setup, judging and pauses.`;
+      extendLimit.textContent = `Use ${Math.ceil(duration / 60) + 5} min`;
+    }
   }
 
   function getFighterIcon(index, persona) {
@@ -431,16 +588,32 @@
   }
 
   function renderJudge(judge) {
-    const choices = [["", "Choose a judge"], ["manual", "I’ll judge · no model call"], ...modelOptions()];
-    if (judge && !choices.some(([id]) => id === judge)) choices.push([judge, "Reconnect judge"]);
-    selectOptions(judgeModelEl, choices, judge);
+    const choices = [["manual", "I’ll judge · no model call"], ...modelOptions()];
+    if (judge && !choices.some(([id]) => id === judge)) choices.push([judge, `Reconnect · ${judge}`]);
+    selectOptions(judgeModelEl, choices, judge || "manual");
     fillEffort(judgeEffort, judgeModelEl.value);
   }
 
-  function renderRoster() {
+  // Account results arrive independently. Keep the focused name, strategy and scroll position.
+  function refreshModelChoices() {
     const code = challenge.value === "code";
     const models = modelOptions();
     renderJudge(judgeModelEl.value);
+    rosterDraft.forEach((f, idx) => {
+      const [driver, effort] = rosterList.children[idx].querySelectorAll(".field select");
+      const choices = code ? [...models] : [["local", "House bot"], ...models];
+      if (!choices.some(([id]) => id === f.model)) {
+        choices.unshift([f.model, code && f.model === "local" ? "Choose AI model" : `Reconnect · ${f.model}`]);
+      }
+      selectOptions(driver, choices, f.model);
+      driver.title = driver.selectedOptions[0]?.text || "";
+      fillEffort(effort, code && f.model === "local" ? "" : f.model, f.effort);
+      if ((f.model === "local" && !code) || models.some(([id]) => id === f.model)) f.effort = effort.value;
+    });
+    updateBudget();
+  }
+
+  function renderRoster() {
     const seats = rosterDraft.map((f, idx) => {
       const card = document.createElement("article");
       card.className = "fighter-row";
@@ -454,24 +627,16 @@
       label.addEventListener("input", () => {
         f.label = label.value;
         foundryFighterSelect.options[idx].text = label.value;
+        updateBudget();
       });
       const driver = document.createElement("select");
       driver.setAttribute("aria-label", `Fighter ${idx + 1} driver`);
-      const choices = code ? [...models] : [["local", "House bot"], ...models];
-      if (!choices.some(([id]) => id === f.model)) {
-        choices.unshift([f.model, code && f.model === "local" ? "Choose AI model" : "Reconnect model"]);
-      }
-      selectOptions(driver, choices, f.model);
       const effort = document.createElement("select");
       effort.setAttribute("aria-label", `Fighter ${idx + 1} effort`);
-      fillEffort(effort, code && f.model === "local" ? "" : f.model, f.effort);
-      if ((f.model === "local" && !code) || models.some(([id]) => id === f.model)) f.effort = effort.value;
       driver.addEventListener("change", () => {
-        const wasLocal = f.model === "local";
         f.model = driver.value;
-        fillEffort(effort, f.model, wasLocal ? "" : f.effort);
-        f.effort = effort.value;
-        updateBudget();
+        f.effort = "";
+        refreshModelChoices();
       });
       effort.addEventListener("change", () => { f.effort = effort.value; });
       const strategy = document.createElement("select");
@@ -490,7 +655,11 @@
       const remove = document.createElement("button");
       remove.textContent = "Remove";
       remove.disabled = rosterDraft.length <= 2;
-      remove.addEventListener("click", () => { rosterDraft.splice(idx, 1); renderRoster(); });
+      remove.addEventListener("click", () => {
+        rosterDraft.splice(idx, 1);
+        renderRoster();
+        rosterList.children[Math.min(idx, rosterDraft.length - 1)].querySelector("input").focus();
+      });
       actions.append(duplicate, remove);
       const field = (name, control) => {
         const wrapper = document.createElement("label");
@@ -506,7 +675,7 @@
     addFighterBtn.disabled = seats.length >= 12;
     document.getElementById("roster-count").textContent = `${seats.length}/12`;
     selectOptions(foundryFighterSelect, rosterDraft.map((f, i) => [String(i + 1), f.label]), foundryFighterSelect.value);
-    updateBudget();
+    refreshModelChoices();
   }
 
   function getRadarBg(w, h) {
@@ -1054,7 +1223,7 @@
     const done = match?.rounds?.some(r => r.dossier || r.status === "stopped");
     stopRoundBtn.hidden = !live || !["between-rounds", "running"].includes(match.status);
     nextRoundBtn.hidden = !next;
-    debriefNextRoundBtn.hidden = !next;
+    liveSetup.hidden = standalone || !!demoMatch || !!snapshot.arenaVm.busy || !!match?.rounds?.length;
     showResults.hidden = !done || standalone;
     const pending = match?.rounds.filter(r => r.dossier?.reviewReason).length;
     showResults.textContent = pending && !demoMatch ? `Grade rounds (${pending})` : "View results";
@@ -1236,13 +1405,15 @@
 
   function renderDebrief(match) {
     dirtyTabs.debrief = false;
+    debriefNextRoundBtn.hidden = !(match?.bout && snapshot.arenaVm.matchId === match.config.id &&
+      match.status === "between-rounds" && !match.config.autoAdvanceRounds);
     const completedRounds = (match?.rounds || []).filter(r => r.dossier || (match.bout && r.status === "stopped"));
     const key = `${match?.config.id}/${completedRounds.length}`;
     const nextReview = completedRounds.find(r => r.dossier?.reviewReason);
     const chosen = key === debriefKey ? debriefRoundSelect.value : String((nextReview || completedRounds.at(-1))?.round);
     debriefKey = key;
     selectOptions(debriefRoundSelect, completedRounds.map(r => [String(r.round), `Round ${r.round}${r.dossier?.reviewReason ? " · Needs grades" : ""}`]), chosen);
-    rematch.hidden = standalone || !match?.bout || !completedRounds.length || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name);
+    rematch.hidden = standalone || !match?.bout || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name);
     mergeWinnerBtn.hidden = !completedRounds.length || !!match?.bout || !!demoMatch;
     exportArchiveBtn.hidden = !completedRounds.length || !!demoMatch;
     exportArchiveBtn.textContent = match?.bout ? "Export replay + JSON" : "Export archive";
@@ -1467,15 +1638,19 @@
   function renderAll() {
     applySettingsOnce();
     updateRules();
-    repoStatusBadge.textContent = snapshot.isGitRepo ? "Git ready" : "Standalone";
+    repoStatusBadge.textContent = snapshot.isGitRepo ? "Committed files available" : "No repository needed";
     const vm = snapshot.arenaVm;
     const busy = vm.busy || !!vm.name;
-    prepareButton.disabled = busy || !snapshot.isGitRepo || !!demoMatch;
+    document.getElementById("prepare-hint").textContent = snapshot.isGitRepo
+      ? "Optional. Copies the entire committed tree into a separate VM. Starting a match creates its own VM."
+      : "Open a Git workspace with a commit to prepare a repository VM. Matches work without Git.";
     sourcePicker.disabled = !snapshot.isGitRepo || busy;
     sourceClear.hidden = challenge.value !== "code" || !snapshot.sourceFile;
-    document.getElementById("source-file").textContent = snapshot.sourceFile || "Start from a blank entry";
+    document.getElementById("source-file").textContent = snapshot.sourceFile || (snapshot.isGitRepo
+      ? "Start from a blank entry or attach a committed UTF-8 file up to 8 KiB."
+      : "Starting blank. Open a Git workspace with a commit to attach a file.");
     closeVm.hidden = !busy;
-    closeVm.textContent = vm.matchId && vm.busy ? "Stop match" : "Dispose VM";
+    closeVm.textContent = vm.matchId && vm.busy ? "Stop match" : vm.busy && !vm.name ? "Cancel preparation" : "Dispose VM";
     closeVm.title = vm.name ? `Dispose of ${vm.name} and its disk` : "Cancel preparation";
     vmStatus.textContent = vm.message;
     document.getElementById("vm-strip").hidden = !vm.message;
@@ -1488,15 +1663,7 @@
       stopPlayback();
       cursor = null;
     }
-    roundBadge.textContent = match ? `R${match.currentRound}/${match.config.rounds} · ${match.status}` : "Setup";
-
-    // Match selector (preserve open menu when list hasn't changed)
-    const list = demoMatch
-      ? [[demoMatch.config.id, `[Exhibition] ${demoMatch.config.title}`]]
-      : (snapshot.matches || []).map((m) => [m.id, `${m.title} (R${m.currentRound}/${m.totalRounds})`]);
-    selectOptions(matchSelect, list, match?.config.id ?? "");
-
-    matchSelect.hidden = !list.length;
+    showMatchSelection();
     dirtyTabs.live = true;
     dirtyTabs.debrief = true;
     if (focusOnLaunch && vm.matchId && match?.config.id === vm.matchId) {
@@ -1509,34 +1676,30 @@
     } else {
       updateClock();
     }
-    if (!vm.busy && !vm.matchId) focusOnLaunch = false;
-    if (snapshot.promptPreview) {
-      foundryPreview.textContent = snapshot.promptPreview;
-    }
   }
 
   function sendLaunch() {
-    focusOnLaunch = !preparingOnly;
-    vscode.postMessage({ type: preparingOnly ? "prepareVm" : "startMatch", config: buildPayloadFromForm() });
+    if (!pendingLaunch || launching) return;
+    const { onlyVm, config } = pendingLaunch;
+    pendingLaunch = undefined;
+    focusOnLaunch = !onlyVm;
+    launching = true;
+    updateBudget();
+    window.scrollTo(0, 0);
+    vscode.postMessage({ type: onlyVm ? "prepareVm" : "startMatch", config });
   }
 
-  function openBattleModal(onlyVm) {
-    preparingOnly = onlyVm;
+  function openBattleModal(onlyVm, quick = false) {
+    if (launching || battleStep || !settingsInitialized || snapshot.arenaVm.busy || snapshot.arenaVm.name || snapshot.arenaVm.available === false) return;
+    if (!onlyVm && !quick && setupIssue()) return;
     battleNote.hidden = true;
-    const payload = buildPayloadFromForm();
-    const controls = onlyVm ? [roundTimeoutEl] : [roundsCountEl, roundTimeoutEl, ...(mode.value === "live" ? [seconds, requestLimit] : [turns])];
-    const invalid = controls.find(input => !input.validity.valid);
-    if (invalid) {
-      if (invalid === roundTimeoutEl) document.querySelector(".rule-settings").open = true;
-      invalid.reportValidity();
-      return;
-    }
-    if (!onlyVm && !payload.userPrompt) {
-      battleNote.textContent = "Give the fighters an objective.";
-      battleNote.hidden = false;
-      battlePromptEl.focus();
-      return;
-    }
+    const payload = quick ? {
+      kind: "formula", title: "Troll toll · Quick match", userPrompt: quickPuzzle[0], examples: quickPuzzle[1],
+      rounds: 1, seconds: 30, turns: 5, requests: 1, roundTimeoutMinutes: 5,
+      aggressionTier: aggressionTierEl.value, roster: houseRoster, carryOver: false,
+      autoAdvanceRounds: true, announcerConfirm: optAnnouncerConfirm.checked,
+    } : buildPayloadFromForm();
+    pendingLaunch = { onlyVm, quick, config: structuredClone(payload) };
     if (!payload.announcerConfirm && !onlyVm) {
       sendLaunch();
       return;
@@ -1544,27 +1707,36 @@
     battleStep = 1;
     battleText.textContent = onlyVm
       ? `Prepare a disposable VM with ${rosterDraft.length} accounts and a copy of the committed project? It expires in ${payload.roundTimeoutMinutes} minutes.`
-      : `${rosterDraft.length} fighters. ${payload.rounds} round${payload.rounds === 1 ? "" : "s"}. Somebody’s going to touch somebody else’s parentheses.`;
-    battleCount.textContent = onlyVm ? "The VM and its disk are discarded when it closes." : statusBanner.textContent;
+      : quick ? "Troll toll · Four house bots. Your setup stays as it is."
+      : `${payload.title || (payload.kind === "code" ? "Code challenge" : "Integer puzzle")} · Ready to compete?`;
+    battleCount.textContent = onlyVm ? "The entire committed tree is copied, including any committed secrets." : usageSummary(payload);
     battleCount.hidden = false;
-    battleWater.textContent = onlyVm ? "" : payload.seconds
-      ? `Real time · ${payload.seconds}s per round · ${payload.aggressionTier} · no process killing`
-      : "The referee has been bribed with a sandwich.";
+    battleWater.textContent = onlyVm ? "" : [
+      payload.seconds ? "Real time" : "Classic turns", payload.aggressionTier,
+      payload.kind === "code" ? payload.judgeId === "manual" ? "You judge" : "Model judge" : "Scored by examples",
+      `${payload.roundTimeoutMinutes} min limit`,
+      !quick && !timeWarning.hidden ? "May cut play short" : "",
+    ].filter(Boolean).join(" · ");
     battleWater.hidden = onlyVm;
-    battleYes.textContent = onlyVm ? "Prepare VM" : "Ring the bell";
+    battleYes.textContent = onlyVm ? "Prepare VM" : payload.roster.some(f => f.model !== "local") ? "Review model use" : "Start match";
     overlay.hidden = false;
     document.querySelector(".arena-main").inert = true;
     document.querySelector(".arena-header").inert = true;
+    document.getElementById("vm-strip").inert = true;
     battleNo.focus();
   }
 
-  function closeBattleModal() {
+  function closeBattleModal(confirmed = false) {
     if (!battleStep) return;
     battleStep = 0;
     overlay.hidden = true;
     document.querySelector(".arena-main").inert = false;
     document.querySelector(".arena-header").inert = false;
-    (preparingOnly ? prepareButton : battleButton).focus();
+    document.getElementById("vm-strip").inert = false;
+    const opener = pendingLaunch.onlyVm ? prepareButton : pendingLaunch.quick ? quickMatch : battleButton;
+    opener.focus();
+    if (confirmed === true) sendLaunch();
+    else pendingLaunch = undefined;
   }
 
   // Recordings and live posts leave out each fighter's actions. They are the
@@ -1581,9 +1753,6 @@
   // includes no provider hooks, extension API or remote resources.
   function toggleDemo() {
     if (demoMatch) {
-      demoMatch = null;
-      demoToggle.textContent = "Watch exhibition";
-      renderAll();
       switchTab("setup");
       return;
     }
@@ -1614,7 +1783,6 @@
 
   function loadRematch(match) {
     const { config, bout } = match;
-    if (demoMatch) toggleDemo();
     switchTab("setup");
     matchTitleEl.value = config.title;
     roundsCountEl.value = config.rounds;
@@ -1622,7 +1790,7 @@
     mode.value = bout.seconds ? "live" : "classic";
     seconds.value = bout.seconds ?? seconds.value;
     requestLimit.value = bout.requests ?? requestLimit.value;
-    turns.value = bout.turns;
+    turns.value = bout.seconds ? 5 : bout.turns;
     roundTimeoutEl.value = config.roundTimeoutMinutes;
     resetModeEl.checked = config.roundResetMode === "carry-over";
     optAutoAdvance.checked = config.autoAdvanceRounds;
@@ -1637,7 +1805,7 @@
     updateBudget();
     growPrompt();
     battleNote.hidden = true;
-    battlePromptEl.focus();
+    battlePromptEl.focus({ preventScroll: true });
   }
 
   function prepareRematch() {
@@ -1649,18 +1817,58 @@
   rematch.addEventListener("click", prepareRematch);
   playExhibition.addEventListener("click", prepareRematch);
 
+  function openMatch(matchId) {
+    vscode.postMessage({ type: "selectMatch", matchId });
+  }
+
+  function navigate(view) {
+    closeBattleModal();
+    battleNote.hidden = true;
+    if (demoMatch) switchTab("setup");
+    if (view === "setup") {
+      switchTab("setup");
+      challenge.focus({ preventScroll: true });
+    } else {
+      stopPlayback();
+      cursor = null;
+      dirtyTabs.live = true;
+      switchTab(view);
+    }
+  }
+
   // Event wiring
   tabButtons.forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   feedTabs.forEach((b) => b.addEventListener("click", () => switchFeedTab(b.dataset.feed)));
 
   addFighterBtn.addEventListener("click", () => addFighter());
   challenge.addEventListener("change", showPreset);
-  roundsCountEl.addEventListener("input", updateBudget);
-  turns.addEventListener("input", updateBudget);
-  requestLimit.addEventListener("input", updateBudget);
+  for (const field of [battlePromptEl, examples, roundsCountEl, turns, seconds, requestLimit, roundTimeoutEl, matchTitleEl]) {
+    field.addEventListener("input", updateBudget);
+  }
+  document.getElementById("tab-setup").addEventListener("input", () => { battleNote.hidden = true; });
+  extendLimit.addEventListener("click", () => {
+    roundTimeoutEl.value = String(Math.ceil(Number(roundsCountEl.value) * Number(seconds.value) / 60) + 5);
+    updateBudget();
+    focusField(roundTimeoutEl);
+  });
+  fixSetup.addEventListener("click", () => {
+    const issue = launchIssue();
+    if (issue?.run) issue.run();
+    else if (issue?.target) focusField(issue.target);
+  });
+  useHouse.addEventListener("click", () => {
+    for (const seat of rosterDraft) {
+      if (seat.model !== "local") Object.assign(seat, { model: "local", effort: "medium" });
+    }
+    refreshModelChoices();
+  });
   battlePromptEl.addEventListener("input", growPrompt);
   window.addEventListener("resize", growPrompt);
   customTask.addEventListener("click", () => {
+    // Keep an edited objective when moving to code for the first time.
+    if (!presets.code[0] && battlePromptEl.value !== originalPresets[challenge.value][0]) {
+      presets.code = [battlePromptEl.value, ""];
+    }
     challenge.value = "code";
     showPreset();
     battlePromptEl.focus();
@@ -1668,14 +1876,21 @@
   mode.addEventListener("change", () => { updateRules(); renderRoster(); });
   aggressionTierEl.addEventListener("change", updateRules);
   saveAggression.addEventListener("click", () => vscode.postMessage({ type: "saveAggression", value: aggressionTierEl.value }));
-  judgeModelEl.addEventListener("change", () => { fillEffort(judgeEffort, judgeModelEl.value); updateBudget(); });
+  judgeModelEl.addEventListener("change", () => {
+    judgeEffort.dataset.want = "";
+    renderJudge(judgeModelEl.value);
+    updateBudget();
+  });
   judgeEffort.addEventListener("change", () => { judgeEffort.dataset.want = judgeEffort.value; });
   sourcePicker.addEventListener("click", () => vscode.postMessage({ type: "chooseSource" }));
   sourceClear.addEventListener("click", () => vscode.postMessage({ type: "clearSource" }));
   battleButton.addEventListener("click", () => openBattleModal(false));
+  quickMatch.addEventListener("click", () => openBattleModal(false, true));
   prepareButton.addEventListener("click", () => openBattleModal(true));
   closeVm.addEventListener("click", () => vscode.postMessage({ type: "closeVm" }));
-  battleYes.addEventListener("click", () => { closeBattleModal(); sendLaunch(); });
+  battleYes.addEventListener("click", () => closeBattleModal(true));
+  liveSetup.addEventListener("click", () => switchTab("setup"));
+  document.getElementById("back-to-setup").addEventListener("click", () => switchTab("setup"));
   showResults.addEventListener("click", () => {
     const match = currentMatch();
     const pending = match.rounds.find(r => r.dossier?.reviewReason);
@@ -1768,7 +1983,7 @@
     cursor = null;
     renderLiveArena(currentMatch());
   });
-  battleNo.addEventListener("click", closeBattleModal);
+  battleNo.addEventListener("click", () => closeBattleModal());
   demoToggle.addEventListener("click", toggleDemo);
   refreshCatalogBtn.addEventListener("click", () => vscode.postMessage({ type: "refreshCatalog" }));
   fillSeats.addEventListener("click", () => {
@@ -1791,7 +2006,7 @@
 
   matchSelect.addEventListener("change", () => {
     if (!demoMatch && matchSelect.value) {
-      vscode.postMessage({ type: "selectMatch", matchId: matchSelect.value });
+      openMatch(matchSelect.value);
     }
   });
 
@@ -1803,6 +2018,9 @@
   const launchNext = () => {
     const m = currentMatch();
     if (m) {
+      stopPlayback();
+      cursor = null;
+      dirtyTabs.live = true;
       vscode.postMessage({ type: "nextRound", matchId: m.config.id });
       switchTab("live");
     }
@@ -1842,10 +2060,6 @@
       loadRematch(currentMatch());
       return;
     }
-    if (msg.type === "showSetup") {
-      switchTab("setup");
-      return;
-    }
     if (msg.type === "snapshot" && msg.snapshot) {
       const nextMatch = msg.snapshot.activeMatch;
       if (msg.revisionsDelta && nextMatch?.bout && msg.revisionsDelta.matchId === nextMatch.config.id) {
@@ -1858,22 +2072,32 @@
         revisionsCache.set(nextMatch.config.id, nextMatch.bout.revisions);
       }
       if (nextMatch?.bout) restoreActions(nextMatch);
-      const rosterChanged = !settingsInitialized || JSON.stringify(snapshot.models) !== JSON.stringify(msg.snapshot.models);
+      const first = !settingsInitialized;
+      const modelsChanged = JSON.stringify(snapshot.models) !== JSON.stringify(msg.snapshot.models);
+      const wasBusy = snapshot.arenaVm.busy;
       snapshot = msg.snapshot;
+      if (snapshot.arenaVm.busy) launching = false;
+      else if (wasBusy) focusOnLaunch = false;
       applySettingsOnce();
-      if (rosterChanged) renderRoster();
+      if (first) renderRoster();
+      else if (modelsChanged) refreshModelChoices();
       renderAll();
+      if (msg.view) navigate(msg.view);
       return;
     }
     if (msg.type === "promptPreview" && typeof msg.text === "string") {
-      snapshot.promptPreview = msg.text;
       foundryPreview.textContent = msg.text;
       return;
     }
     if (msg.type === "error" && typeof msg.text === "string") {
+      if (msg.action === "startMatch" || msg.action === "prepareVm") {
+        launching = focusOnLaunch = false;
+        updateBudget();
+        switchTab("setup");
+      }
       battleNote.textContent = msg.text;
       battleNote.hidden = false;
-      switchTab("setup");
+      battleNote.scrollIntoView({ block: "center" });
     }
   });
 
