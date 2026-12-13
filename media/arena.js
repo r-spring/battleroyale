@@ -1516,6 +1516,16 @@
     (preparingOnly ? prepareButton : battleButton).focus();
   }
 
+  // Recordings and live posts leave out each fighter's actions. They are the
+  // round's play-by-play (newest first) for that fighter, oldest first.
+  function restoreActions(match) {
+    for (const round of match.rounds) {
+      const own = {};
+      for (let i = round.playByPlay.length - 1; i >= 0; i--) (own[round.playByPlay[i].slotId] ??= []).push(round.playByPlay[i]);
+      for (const f of Object.values(round.fighters)) f.actions ??= own[f.slotId] || [];
+    }
+  }
+
   // Both recording formats go through the live viewer. A portable replay
   // includes no provider hooks, extension API or remote resources.
   function toggleDemo() {
@@ -1535,11 +1545,7 @@
       battleNote.hidden = false;
       return;
     }
-    for (const round of tape.rounds) {
-      for (const f of Object.values(round.fighters)) {
-        f.actions ??= round.playByPlay.filter(e => e.slotId === f.slotId).reverse();
-      }
-    }
+    restoreActions(tape);
     demoMatch = tape;
     demoToggle.textContent = "Leave exhibition";
     if (standalone) {
@@ -1793,6 +1799,7 @@
       } else if (nextMatch?.bout?.revisions) {
         revisionsCache.set(nextMatch.config.id, nextMatch.bout.revisions);
       }
+      if (nextMatch?.bout) restoreActions(nextMatch);
       const rosterChanged = !settingsInitialized || JSON.stringify(snapshot.models) !== JSON.stringify(msg.snapshot.models);
       snapshot = msg.snapshot;
       applySettingsOnce();

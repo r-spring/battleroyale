@@ -10,6 +10,7 @@ import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutI
 import { ModelGateway } from "./modelGateway";
 import { BattleRoyaleOrchestrator } from "./tournament";
 import type { ArenaSnapshot, MatchState } from "./types";
+import { withoutActions } from "./liveView";
 import { VmStandbyPool } from "./vmPool";
 import { arenaHtml } from "./webviewHtml";
 
@@ -310,6 +311,7 @@ class BattleArenaController {
     } else if (this.sentRevisions.matchId) {
       this.sentRevisions = { matchId: "", count: 0 };
     }
+    if (activeMatch?.bout) activeMatch = withoutActions(activeMatch);
     const snap: ArenaSnapshot = {
       workspaceRoot: this.workspaceRoot,
       arenaVm: {
