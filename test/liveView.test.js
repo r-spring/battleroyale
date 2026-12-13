@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createBout } = require("../out/bout.js");
-const { LiveView } = require("../out/liveView.js");
+const { withoutActions } = require("../out/liveView.js");
 const { BattleRoyaleOrchestrator } = require("../out/tournament.js");
 
 function liveMatch() {
@@ -16,24 +16,15 @@ function liveMatch() {
   }, []);
   const event = { id: "e1", slotId: "fighter-1", turn: 1, kind: "build" };
   match.rounds.push({ round: 1, status: "running", playByPlay: [event], fighters: { "fighter-1": { slotId: "fighter-1", actions: [event] } } });
-  match.bout.revisions = ["one", "two"];
   return match;
 }
 
-test("live posts carry only new code revisions and leave out duplicated fighter actions", () => {
+test("webview posts leave out fighter actions and keep the archived match whole", () => {
   const match = liveMatch();
-  const view = new LiveView();
-  const first = view.view(match);
-  assert.deepEqual(first.revisions, { matchId: match.config.id, from: 0, items: ["one", "two"] });
-  assert.equal(JSON.parse(JSON.stringify(first.match)).rounds[0].fighters["fighter-1"].actions, undefined);
-  assert.equal(first.match.bout.revisions, undefined);
-  assert.equal(match.rounds[0].fighters["fighter-1"].actions.length, 1, "the archived match keeps its actions");
-  assert.deepEqual(match.bout.revisions, ["one", "two"]);
-
-  match.bout.revisions.push("three");
-  assert.deepEqual(view.view(match).revisions.items, ["three"]);
-  view.reset();
-  assert.equal(view.view(match).revisions.from, 0);
+  const posted = JSON.parse(JSON.stringify(withoutActions(match)));
+  assert.equal(posted.rounds[0].fighters["fighter-1"].actions, undefined);
+  assert.equal(posted.rounds[0].playByPlay.length, 1);
+  assert.equal(match.rounds[0].fighters["fighter-1"].actions.length, 1);
 });
 
 test("a running round is archived at most once a second, and a stop is archived at once", t => {

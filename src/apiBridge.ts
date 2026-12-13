@@ -73,17 +73,64 @@ async function relay(vendor: Vendor, request: Request | null, signal: AbortSigna
 function main() {
   const vendor = process.argv[2];
   if (vendor !== "openai" && vendor !== "anthropic") process.exit(1);
-  const controller = new AbortController();
+  const persistent = process.argv[3] === "--persistent";
   const lines = createInterface({ input: process.stdin });
-  lines.once("close", () => controller.abort());
-  lines.once("line", async line => {
-    let data: unknown;
+
+  if (!persistent) {
+    const controller = new AbortController();
+    lines.once("close", () => controller.abort());
+    lines.once("line", async line => {
+      let data: unknown;
+      try {
+        data = await relay(vendor, JSON.parse(line), controller.signal);
+      } catch {
+        data = { error: "Provider connection failed." };
+      }
+      process.stdout.write(JSON.stringify(data), () => process.exit(0));
+    });
+    return;
+  }
+
+  // Persistent per-vendor worker: multiplexes concurrent requests over one
+  // credential-scoped process so HTTP keep-alive and Node startup are reused.
+  const inflight = new Map<number, AbortController>();
+  let closed = false;
+  lines.on("close", () => {
+    closed = true;
+    for (const c of inflight.values()) c.abort();
+    inflight.clear();
+    process.exit(0);
+  });
+  lines.on("line", line => {
+    if (!line) return;
+    let msg: { id?: number; cancel?: boolean; request?: Request | null };
     try {
-      data = await relay(vendor, JSON.parse(line), controller.signal);
+      msg = JSON.parse(line);
     } catch {
-      data = { error: "Provider connection failed." };
+      return;
     }
-    process.stdout.write(JSON.stringify(data), () => process.exit(0));
+    const id = msg.id;
+    if (typeof id !== "number") return;
+    if (msg.cancel) {
+      inflight.get(id)?.abort();
+      inflight.delete(id);
+      return;
+    }
+    const controller = new AbortController();
+    inflight.set(id, controller);
+    void (async () => {
+      let data: Record<string, unknown>;
+      try {
+        data = await relay(vendor, msg.request ?? null, controller.signal);
+      } catch {
+        data = { error: "Provider connection failed." };
+      } finally {
+        inflight.delete(id);
+      }
+      if (!closed && !controller.signal.aborted) {
+        process.stdout.write(JSON.stringify({ id, ...data }) + "\n");
+      }
+    })();
   });
 }
 

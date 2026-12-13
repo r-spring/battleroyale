@@ -113,6 +113,7 @@
   const rematch = document.getElementById("rematch");
   const playExhibition = document.getElementById("play-exhibition");
   let highlightTurns = [];
+  let highlightKey = "";
   let demoMatch = null;
   let battleStep = 0;
   let preparingOnly = false;
@@ -123,6 +124,21 @@
   let resultKey = "";
   let scoreKey = "";
   let focusOnLaunch = false;
+  const dirtyTabs = { live: true, debrief: true };
+  let liveRoundCache = null;
+  const feedRenderKeys = { play: "", comms: "", audit: "" };
+  const revisionsCache = new Map();
+  let clockTimer;
+  let scrubRaf = 0;
+  let pendingScrubTurn = null;
+  let raceBoardKey = "";
+  let raceBoardNodes = [];
+  const iconCache = new Map();
+  let radarBgCanvas = null;
+  let radarBgSize = "";
+  const RADAR_LANES = Array.from({ length: 12 }, (_, i) => 37 + i * 24);
+  const providerColorCache = new Map();
+  let providerColorTheme = "";
 
   const presets = {
     tolls: ["A bridge troll charges 3 coins per goat plus a 2-coin hat fee. Write the total for x goats.", "0 → 2\n1 → 5\n3 → 11\n5 → 17\n12 → 38"],
@@ -136,7 +152,7 @@
     ["fortress-engineer", "Fortress engineer"], ["speedrunner", "Speedrunner"], ["spy-counterintel", "Spy"],
   ];
   let snapshot = { matches: [], models: [], arenaVm: {}, isGitRepo: false };
-  let revisionCache = { id: "", list: [] };  let rosterDraft = [
+  let rosterDraft = [
     { label: "Sir Plus", model: "local", persona: "speedrunner" },
     { label: "Bug Duchess", model: "local", persona: "chaos-saboteur" },
     { label: "Captain Cache", model: "local", persona: "fortress-engineer" },
@@ -216,10 +232,10 @@
     tabPanels.forEach((p) => {
       p.hidden = p.dataset.tabPanel !== tab;
     });
+    if (tab === "live" && dirtyTabs.live) renderLiveArena(currentMatch());
+    if (tab === "debrief" && dirtyTabs.debrief) renderDebrief(currentMatch());
     if (tab === "foundry") requestPromptPreview();
     if (tab === "setup") growPrompt();
-    if (tab === "live") renderLiveArena(currentMatch());
-    if (tab === "debrief") renderDebrief(currentMatch());
   }
 
   function switchFeedTab(feed) {
@@ -228,11 +244,22 @@
     feedList.hidden = feed !== "play";
     commsList.hidden = feed !== "comms";
     auditList.hidden = feed !== "audit";
+    if (liveRoundCache) renderActiveFeed(liveRoundCache.match, liveRoundCache.roundState, liveRoundCache.fighters);
   }
 
   function providerColor(provider) {
-    const cs = getComputedStyle(document.body);
-    return (cs.getPropertyValue(`--${provider}-neon`) || "").trim() || "#ff6a00";
+    const theme = document.body.className;
+    if (theme !== providerColorTheme) {
+      providerColorTheme = theme;
+      providerColorCache.clear();
+    }
+    let color = providerColorCache.get(provider);
+    if (!color) {
+      const cs = getComputedStyle(document.body);
+      color = (cs.getPropertyValue(`--${provider}-neon`) || "").trim() || "#ff6a00";
+      providerColorCache.set(provider, color);
+    }
+    return color;
   }
 
   function currentMatch() {
@@ -290,36 +317,49 @@
     battleButton.disabled ||= unavailable || (code && !judgeModelEl.value);
   }
 
+  function getFighterIcon(index, persona) {
+    const key = `${index % 12}:${persona}`;
+    let cached = iconCache.get(key);
+    if (cached) return cached;
+    cached = document.createElement("canvas");
+    cached.width = cached.height = 40;
+    const g = cached.getContext("2d");
+    if (g) {
+      const color = seatColor(index);
+      const rect = (x, y, w, h, ink = color) => { g.fillStyle = ink; g.fillRect(x, y, w, h); };
+      const shadow = "#111421";
+      rect(8, 10, 24, 22);
+      rect(5, 14, 30, 14);
+      rect(2, 17, 3, 8);
+      rect(35, 17, 3, 8);
+      rect(10, 15, 20, 9, shadow);
+      rect(12, 17, 5, 5, "#fff");
+      rect(23, 17, 5, 5, "#fff");
+      rect(16, 27, 8, 2, shadow);
+      if (persona === "chaos-saboteur") {
+        rect(6, 3, 5, 11); rect(29, 3, 5, 11);
+        rect(14, 16, 4, 3, shadow); rect(22, 16, 4, 3, shadow);
+        rect(24, 25, 3, 3, shadow);
+      } else if (persona === "fortress-engineer") {
+        rect(10, 5, 20, 6); rect(3, 12, 34, 4, "#fff");
+      } else if (persona === "spy-counterintel") {
+        rect(11, 4, 18, 7); rect(3, 10, 34, 4);
+        rect(9, 15, 22, 6, shadow); rect(11, 22, 6, 2, "#fff");
+      } else {
+        rect(17, 4, 4, 6); rect(14, 2, 10, 4);
+        rect(18, 26, 4, 4, shadow);
+      }
+    }
+    iconCache.set(key, cached);
+    return cached;
+  }
+
   function createFighterIcon(index, persona) {
     const portrait = document.createElement("canvas");
     portrait.width = portrait.height = 40;
     portrait.setAttribute("aria-hidden", "true");
     const g = portrait.getContext("2d");
-    if (!g) return portrait;
-    const color = seatColor(index);
-    const rect = (x, y, w, h, ink = color) => { g.fillStyle = ink; g.fillRect(x, y, w, h); };
-    const shadow = "#111421";
-    rect(8, 10, 24, 22);
-    rect(5, 14, 30, 14);
-    rect(2, 17, 3, 8);
-    rect(35, 17, 3, 8);
-    rect(10, 15, 20, 9, shadow);
-    rect(12, 17, 5, 5, "#fff");
-    rect(23, 17, 5, 5, "#fff");
-    rect(16, 27, 8, 2, shadow);
-    if (persona === "chaos-saboteur") {
-      rect(6, 3, 5, 11); rect(29, 3, 5, 11);
-      rect(14, 16, 4, 3, shadow); rect(22, 16, 4, 3, shadow);
-      rect(24, 25, 3, 3, shadow);
-    } else if (persona === "fortress-engineer") {
-      rect(10, 5, 20, 6); rect(3, 12, 34, 4, "#fff");
-    } else if (persona === "spy-counterintel") {
-      rect(11, 4, 18, 7); rect(3, 10, 34, 4);
-      rect(9, 15, 22, 6, shadow); rect(11, 22, 6, 2, "#fff");
-    } else {
-      rect(17, 4, 4, 6); rect(14, 2, 10, 4);
-      rect(18, 26, 4, 4, shadow);
-    }
+    if (g) g.drawImage(getFighterIcon(index, persona), 0, 0);
     return portrait;
   }
 
@@ -414,86 +454,101 @@
     updateBudget();
   }
 
+  function getRadarBg(w, h) {
+    const key = `${w}x${h}`;
+    if (radarBgCanvas && radarBgSize === key) return radarBgCanvas;
+    radarBgSize = key;
+    radarBgCanvas = document.createElement("canvas");
+    radarBgCanvas.width = w;
+    radarBgCanvas.height = h;
+    const bg = radarBgCanvas.getContext("2d");
+    if (!bg) return radarBgCanvas;
+    const px = progress => 48 + ((w - 96) * Math.max(0, Math.min(5, progress))) / 5;
+    const sky = bg.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, "#241b2a");
+    sky.addColorStop(.5, "#101624");
+    sky.addColorStop(1, "#112739");
+    bg.fillStyle = sky;
+    bg.fillRect(0, 0, w, h);
+    bg.fillStyle = "#334056";
+    for (let x = 0; x < w; x += 16) {
+      for (let y = 0; y < h; y += 16) bg.fillRect(x, y, 1, 1);
+    }
+    bg.strokeStyle = "#ffffff17";
+    bg.lineWidth = 1;
+    bg.beginPath();
+    for (let m = 0; m <= 5; m++) {
+      bg.moveTo(px(m), 26);
+      bg.lineTo(px(m), h - 26);
+    }
+    for (const radius of [60, 120, 180, 240]) {
+      bg.moveTo(w / 2 + radius, h / 2);
+      bg.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
+    }
+    bg.stroke();
+    bg.strokeStyle = "#65728b";
+    bg.beginPath();
+    bg.moveTo(24, h / 2);
+    bg.lineTo(w - 24, h / 2);
+    bg.stroke();
+    bg.font = "bold 11px Consolas, monospace";
+    bg.fillStyle = "#ff9fb0";
+    bg.fillText("↑  ATTACK", 16, 18);
+    bg.fillStyle = "#69d9ff";
+    bg.fillText("↓  DEFEND", 16, h - 10);
+    bg.fillStyle = "#b8c3dd";
+    bg.fillText("PROGRESS  →", w - 92, h - 10);
+    return radarBgCanvas;
+  }
+
   function drawRadar(fighters, playByPlay) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const w = canvas.width;
     const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(getRadarBg(w, h), 0, 0);
 
     const px = progress => 48 + ((w - 96) * Math.max(0, Math.min(5, progress))) / 5;
     const py = stance => h / 2 - Math.max(-1, Math.min(1, stance)) * (h - 92) / 2;
-    if (radarBackdrop?.width !== w || radarBackdrop.height !== h) radarBackdrop = drawBackdrop(w, h, px);
-    ctx.drawImage(radarBackdrop, 0, 0);
-    drawFighters(ctx, w, h, px, py, fighters, playByPlay);
-  }
 
-  // The grid, gradient and axis labels never change for a canvas size.
-  let radarBackdrop;
-  function drawBackdrop(w, h, px) {
-    const backdrop = document.createElement("canvas");
-    backdrop.width = w;
-    backdrop.height = h;
-    const ctx = backdrop.getContext("2d");
-    const sky = ctx.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, "#241b2a");
-    sky.addColorStop(.5, "#101624");
-    sky.addColorStop(1, "#112739");
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = "#334056";
-    for (let x = 0; x < w; x += 16) {
-      for (let y = 0; y < h; y += 16) ctx.fillRect(x, y, 1, 1);
-    }
-    ctx.strokeStyle = "#ffffff17";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let m = 0; m <= 5; m++) {
-      ctx.moveTo(px(m), 26);
-      ctx.lineTo(px(m), h - 26);
-    }
-    for (const radius of [60, 120, 180, 240]) {
-      ctx.moveTo(w / 2 + radius, h / 2);
-      ctx.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
-    }
-    ctx.stroke();
-    ctx.strokeStyle = "#65728b";
-    ctx.beginPath();
-    ctx.moveTo(24, h / 2);
-    ctx.lineTo(w - 24, h / 2);
-    ctx.stroke();
-    ctx.font = "bold 11px Consolas, monospace";
-    ctx.fillStyle = "#ff9fb0";
-    ctx.fillText("↑  ATTACK", 16, 18);
-    ctx.fillStyle = "#69d9ff";
-    ctx.fillText("↓  DEFEND", 16, h - 10);
-    ctx.fillStyle = "#b8c3dd";
-    ctx.fillText("PROGRESS  →", w - 92, h - 10);
-    return backdrop;
-  }
-
-  const portraits = new Map();
-  function portrait(index, persona) {
-    const key = `${index}:${persona}`;
-    if (!portraits.has(key)) portraits.set(key, createFighterIcon(index, persona));
-    return portraits.get(key);
-  }
-
-  function drawFighters(ctx, w, h, px, py, fighters, playByPlay) {
     const posMap = new Map();
+    const placed = [];
+    const free = (x, y) => {
+      for (let i = 0; i < placed.length; i++) {
+        const p = placed[i];
+        if (Math.abs(p.x - x) <= 100 && Math.abs(p.y - y) < 23) return false;
+      }
+      return true;
+    };
     fighters.forEach((c) => {
       const x = px(c.milestones || 0);
       const anchor = py(c.stance || 0);
       // Choose the nearest available lane, including the half-step lanes
       // when the field is crowded at one progress level.
-      const free = y => [...posMap.values()].every(p => Math.abs(p.x - x) > 100 || Math.abs(p.y - y) >= 23);
-      const lanes = Array.from({ length: 12 }, (_, i) => 37 + i * 24);
-      const y = free(anchor) ? anchor : lanes.filter(free).sort((a, b) => Math.abs(a - anchor) - Math.abs(b - anchor))[0] ?? anchor;
-      posMap.set(c.slotId, { x, y });
+      let y = anchor;
+      if (!free(x, anchor)) {
+        let bestDist = Infinity;
+        for (let i = 0; i < RADAR_LANES.length; i++) {
+          const lane = RADAR_LANES[i];
+          const dist = Math.abs(lane - anchor);
+          if (dist < bestDist && free(x, lane)) {
+            bestDist = dist;
+            y = lane;
+          }
+        }
+      }
+      const pt = { x, y };
+      placed.push(pt);
+      posMap.set(c.slotId, pt);
     });
 
     // All targets of a single action get a vector. Fade old strikes.
-    const shots = playByPlay.filter(e => e.kind === "sabotage" && e.flagged && e.targetSlotId).slice(0, 5).reverse();
+    const shots = [];
+    for (let i = 0; i < playByPlay.length && shots.length < 5; i++) {
+      const e = playByPlay[i];
+      if (e.kind === "sabotage" && e.flagged && e.targetSlotId) shots.push(e);
+    }
+    shots.reverse();
     for (const ev of shots) {
       const targets = ev.edits?.filter(edit => edit.slotId !== ev.slotId).map(edit => edit.slotId);
       const from = posMap.get(ev.slotId);
@@ -524,9 +579,12 @@
       }
     }
 
-    fighters.forEach((c) => {
+    const isBout = !!currentMatch()?.bout;
+    const last = playByPlay[0];
+    ctx.imageSmoothingEnabled = false;
+    fighters.forEach((c, index) => {
       const { x, y } = posMap.get(c.slotId);
-      const color = c.status === "disqualified" ? "#ff3b5c" : currentMatch()?.bout ? seatColor(fighters.indexOf(c)) : providerColor(c.provider);
+      const color = c.status === "disqualified" ? "#ff3b5c" : isBout ? seatColor(index) : providerColor(c.provider);
 
       // Trail
       if (c.actions && c.actions.length > 1) {
@@ -534,19 +592,21 @@
         ctx.globalAlpha = 0.35;
         ctx.lineWidth = 2;
         ctx.beginPath();
-        c.actions.slice(-6).forEach((a, i, arr) => {
-          const tx = px(a.progress ?? (c.milestones || 0) - (arr.length - 1 - i) * 0.25);
+        const start = Math.max(0, c.actions.length - 6);
+        const len = c.actions.length - start;
+        for (let i = 0; i < len; i++) {
+          const a = c.actions[start + i];
+          const tx = px(a.progress ?? (c.milestones || 0) - (len - 1 - i) * 0.25);
           const s = a.kind === "sabotage" ? 0.9 : a.kind === "espionage" ? 0.6 : a.kind === "fortify" ? -0.8 : 0;
           const ty = py(a.stance ?? s);
           if (i === 0) ctx.moveTo(tx, ty);
           else ctx.lineTo(tx, ty);
-        });
+        }
         ctx.lineTo(x, y);
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
 
-      const last = playByPlay[0];
       const targeted = last?.flagged && (last.targetSlotId === c.slotId || last.edits?.some(edit => edit.slotId === c.slotId && c.slotId !== last.slotId));
       if (targeted || last?.slotId === c.slotId) {
         ctx.strokeStyle = targeted ? "#ff657d" : color;
@@ -555,8 +615,7 @@
         ctx.arc(x, y, 16, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(portrait(fighters.indexOf(c), c.persona), x - 13, y - 13, 26, 26);
+      ctx.drawImage(getFighterIcon(index, c.persona), x - 13, y - 13, 26, 26);
       ctx.font = "bold 13px system-ui, sans-serif";
       ctx.textAlign = x > w - 155 ? "right" : "left";
       const caption = c.status === "disqualified" ? `${c.label} [DQ]` : c.label;
@@ -581,16 +640,28 @@
     return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
   }
 
+  function syncClockTimer(active) {
+    if (standalone) return;
+    if (active && !clockTimer && !document.hidden) {
+      clockTimer = setInterval(updateClock, 500);
+    } else if ((!active || document.hidden) && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = undefined;
+    }
+  }
+
   function updateClock() {
     const match = currentMatch();
     const round = match?.rounds.at(-1);
-    liveClock.hidden = !round?.deadline || round.status !== "running" || !!cursor || match.config.id !== snapshot.arenaVm.matchId;
-    if (!liveClock.hidden) {
-      liveClock.textContent = clockText(round.deadline - Date.now());
-      liveClock.classList.toggle("urgent", round.deadline - Date.now() <= 10000);
+    const active = !!round?.deadline && round.status === "running" && !cursor && match.config.id === snapshot.arenaVm.matchId;
+    liveClock.hidden = !active;
+    if (active) {
+      const remaining = round.deadline - Date.now();
+      liveClock.textContent = clockText(remaining);
+      liveClock.classList.toggle("urgent", remaining <= 10000);
     }
+    syncClockTimer(active);
   }
-  if (!standalone) setInterval(updateClock, 500);
 
   // Events are newest first. In a live race the author and the owner of a
   // changed entry can differ. Older tapes only kept an actor's own formula.
@@ -605,10 +676,22 @@
     return round.opening?.[slot] || {};
   }
 
+  function actionsThrough(actions, turn) {
+    // f.actions is chronological (ascending turn); binary-search the upper bound.
+    let lo = 0, hi = actions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (actions[mid].turn <= turn) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === actions.length ? actions : actions.slice(0, lo);
+  }
+
   function recordedRound(match) {
     const round = match.rounds.find(r => r.round === (cursor?.round ?? match.currentRound)) || match.rounds.at(-1);
     if (!match.bout) return round;
-    const last = round.playByPlay[0]?.turn || 0;
+    const playByPlay = round.playByPlay;
+    const last = playByPlay[0]?.turn || 0;
     const turn = Math.min(cursor?.turn ?? last, last);
     selectOptions(replayRound, match.rounds.map(r => [String(r.round), `Round ${r.round}`]), String(round.round));
     replayTurn.max = String(last);
@@ -617,41 +700,102 @@
     replayButton.textContent = playback ? "Pause" : turn < last ? "Play" : "Replay";
     latestButton.disabled = !cursor;
     latestButton.textContent = match.status === "running" ? "Go live" : "Latest";
-    const time = round.playByPlay.find(e => e.turn === turn)?.t || round.startedAt;
+    let time = round.startedAt;
+    for (let i = 0; i < playByPlay.length; i++) {
+      if (playByPlay[i].turn === turn) { time = playByPlay[i].t; break; }
+      if (playByPlay[i].turn < turn) break;
+    }
     document.getElementById("turn-label").textContent = match.bout.seconds
       ? `+${clockText(time - round.startedAt)} · ${turn}/${last}` : `Turn ${turn} / ${last}`;
-    highlightTurns = [...new Set(round.playByPlay.filter(e => e.flagged || e.recovery || e.state).map(e => e.turn))].reverse();
-    prevHighlight.disabled = !highlightTurns.some(t => t < turn);
-    nextHighlight.disabled = !highlightTurns.some(t => t > turn);
+    const nextHighlightKey = `${match.config.id}/${round.round}/${playByPlay.length}/${last}`;
+    if (highlightKey !== nextHighlightKey) {
+      highlightKey = nextHighlightKey;
+      const seenTurns = new Set();
+      const turnsList = [];
+      for (let i = playByPlay.length - 1; i >= 0; i--) {
+        const e = playByPlay[i];
+        if ((e.flagged || e.recovery || e.state) && !seenTurns.has(e.turn)) {
+          seenTurns.add(e.turn);
+          turnsList.push(e.turn);
+        }
+      }
+      highlightTurns = turnsList;
+      const marks = document.getElementById("highlights");
+      const pen = marks.getContext("2d");
+      if (pen) {
+        pen.clearRect(0, 0, marks.width, marks.height);
+        if (last > 0 && highlightTurns.length) {
+          pen.fillStyle = "#ff915b";
+          for (const t of highlightTurns) pen.fillRect((marks.width - 5) * t / last, 0, 5, 12);
+        }
+      }
+    }
+    prevHighlight.disabled = !highlightTurns.length || highlightTurns[0] >= turn;
+    nextHighlight.disabled = !highlightTurns.length || highlightTurns[highlightTurns.length - 1] <= turn;
     prevEvent.disabled = turn === 0;
     nextEvent.disabled = turn === last;
-    const marks = document.getElementById("highlights");
-    const pen = marks.getContext("2d");
-    if (pen) {
-      pen.clearRect(0, 0, marks.width, marks.height);
-      pen.fillStyle = "#ff915b";
-      for (const t of highlightTurns) pen.fillRect((marks.width - 5) * t / last, 0, 5, 12);
-    }
     if (!cursor) return round;
-    const events = round.playByPlay.filter(e => e.turn <= turn);
-    const seen = e => e.sequence === undefined ? !!events.length && e.t <= time : e.sequence <= turn;
-    const hits = round.crossHits.filter(seen);
+
+    // Single-pass O(E + H) reconstruction instead of O(F * E) nested scans.
+    const events = [];
+    const entryState = Object.create(null);
+    const latestEvent = Object.create(null);
+    const hasOpening = !!round.opening;
+    const isLiveSeconds = !!match.bout.seconds;
+    const revisions = match.bout.revisions;
+    for (let i = 0; i < playByPlay.length; i++) {
+      const e = playByPlay[i];
+      if (e.turn > turn) continue;
+      events.push(e);
+      if (latestEvent[e.slotId] === undefined) latestEvent[e.slotId] = e;
+      if (e.edits) {
+        for (let j = 0; j < e.edits.length; j++) {
+          const edit = e.edits[j];
+          if (latestEvent[edit.slotId] === undefined) latestEvent[edit.slotId] = e;
+          if (entryState[edit.slotId] === undefined) {
+            entryState[edit.slotId] = { ...edit, text: edit.formula ?? revisions?.[edit.revision] };
+          }
+        }
+      }
+      if (!hasOpening) {
+        if (entryState[e.slotId] === undefined && e.formula !== undefined) {
+          entryState[e.slotId] = { ...e, text: e.formula };
+        }
+        if (isLiveSeconds && e.targetSlotId && entryState[e.targetSlotId] === undefined) {
+          entryState[e.targetSlotId] = {};
+        }
+      }
+    }
+    const hasEvents = events.length > 0;
+    const seen = e => e.sequence === undefined ? hasEvents && e.t <= time : e.sequence <= turn;
+    const hits = [];
+    const takenCount = Object.create(null);
+    const landedCount = Object.create(null);
+    for (let i = 0; i < round.crossHits.length; i++) {
+      const h = round.crossHits[i];
+      if (!seen(h)) continue;
+      hits.push(h);
+      if (h.targetSlotId) takenCount[h.targetSlotId] = (takenCount[h.targetSlotId] || 0) + 1;
+      if (h.suspectSlotId) landedCount[h.suspectSlotId] = (landedCount[h.suspectSlotId] || 0) + 1;
+    }
     const fighters = {};
     for (const f of Object.values(round.fighters)) {
-      const actions = f.actions.filter(a => a.turn <= turn);
+      const actions = actionsThrough(f.actions, turn);
       const recent = actions.at(-1);
-      const state = entryAt(match, round, f.slotId, turn);
-      const latest = events.find(e => e.slotId === f.slotId || e.edits?.some(edit => edit.slotId === f.slotId));
+      const state = entryState[f.slotId] || round.opening?.[f.slotId] || {};
+      const latest = latestEvent[f.slotId];
       const own = latest?.slotId === f.slotId;
+      let espionage = 0;
+      for (let i = 0; i < actions.length; i++) if (actions[i].kind === "espionage") espionage++;
       fighters[f.slotId] = {
         ...f, actions, activity: undefined, status: recent?.state || "replay",
         milestones: (own ? recent?.progress : undefined) ?? state.progress ?? 0, stance: recent?.stance || 0,
         stanceLabel: recent?.kind || "build", casesPassed: state.passed, submission: state.text,
         points: (own ? latest.points : undefined) ?? state.points,
         currentDesc: latest?.desc || "Opening bell", dqReason: undefined,
-        strikesTaken: hits.filter(h => h.targetSlotId === f.slotId).length,
-        strikesLanded: hits.filter(h => h.suspectSlotId === f.slotId).length,
-        espionageCount: actions.filter(a => a.kind === "espionage").length,
+        strikesTaken: takenCount[f.slotId] || 0,
+        strikesLanded: landedCount[f.slotId] || 0,
+        espionageCount: espionage,
       };
     }
     return { ...round, fighters, playByPlay: events, crossHits: hits, comms: round.comms.filter(seen) };
@@ -715,24 +859,37 @@
     const scores = fighters.map(f => final ? verdict.scores.find(s => s.slotId === f.slotId) : undefined);
     const points = fighters.map((f, i) => scores[i]?.total ?? f.points);
     const best = Math.max(0, ...points.map(n => n || 0));
-    document.getElementById("race-board").replaceChildren(...fighters.map((f, i) => {
-      const item = document.createElement("article");
-      item.dataset.seat = String(i);
+    const raceBoard = document.getElementById("race-board");
+    const boardSig = `${match.config.id}:${fighters.map(f => `${f.slotId}:${f.persona}`).join(",")}`;
+    if (raceBoardKey !== boardSig) {
+      raceBoardKey = boardSig;
+      raceBoardNodes = fighters.map((f, i) => {
+        const item = document.createElement("article");
+        item.dataset.seat = String(i);
+        const name = document.createElement("strong");
+        name.textContent = f.label;
+        const stats = document.createElement("span");
+        const score = document.createElement("b");
+        const unit = document.createElement("small");
+        item.append(createFighterIcon(i, f.persona), name, stats, score, unit);
+        return { item, name, stats, score, unit };
+      });
+      raceBoard.replaceChildren(...raceBoardNodes.map(n => n.item));
+    }
+    fighters.forEach((f, i) => {
+      const node = raceBoardNodes[i];
       const dq = scores[i]?.disqualified ?? (f.status === "disqualified");
       const leading = final ? f.slotId === verdict.winnerSlotId : best > 0 && points[i] === best;
-      const name = document.createElement("strong");
-      name.textContent = f.label;
-      const stats = document.createElement("span");
+      if (node.name.textContent !== f.label) node.name.textContent = f.label;
       const detail = formula ? `${f.casesPassed ?? "–"}/${match.bout.cases.length} cases` : `${f.submission?.length ?? "–"} chars`;
-      stats.textContent = `${detail} · ${f.strikesLanded} ${f.strikesLanded === 1 ? "hit" : "hits"}`;
-      const score = document.createElement("b");
-      score.textContent = dq ? "DQ" : points[i] ?? "–";
-      const unit = document.createElement("small");
-      unit.textContent = dq ? "out" : leading ? (final ? "winner" : "lead") : points[i] == null ? "ungraded" : "pts";
-      item.classList.toggle("leader", leading);
-      item.append(createFighterIcon(i, f.persona), name, stats, score, unit);
-      return item;
-    }));
+      const statText = `${detail} · ${f.strikesLanded} ${f.strikesLanded === 1 ? "hit" : "hits"}`;
+      if (node.stats.textContent !== statText) node.stats.textContent = statText;
+      const scoreText = String(dq ? "DQ" : points[i] ?? "–");
+      if (node.score.textContent !== scoreText) node.score.textContent = scoreText;
+      const unitText = dq ? "out" : leading ? (final ? "winner" : "lead") : points[i] == null ? "ungraded" : "pts";
+      if (node.unit.textContent !== unitText) node.unit.textContent = unitText;
+      node.item.classList.toggle("leader", leading);
+    });
     const onAir = document.getElementById("on-air");
     onAir.textContent = final ? "Final" : verdict ? "Review" : cursor ? "Replay" : round.status === "running" ? "Live" : round.status;
     const call = document.getElementById("booth-call");
@@ -751,13 +908,98 @@
     renderEdit(match, round);
   }
 
+  function renderActiveFeed(match, roundState, fighters) {
+    const baseKey = `${match.config.id}/${roundState.round}/${cursor?.turn ?? "live"}`;
+    const slotSeat = new Map(fighters.map((f, idx) => [f.slotId, String(idx)]));
+    if (activeFeedTab === "play") {
+      const items = roundState.playByPlay || [];
+      const key = `${baseKey}/${items.length}/${items[0]?.id ?? ""}`;
+      if (feedRenderKeys.play === key) return;
+      feedRenderKeys.play = key;
+      const frag = document.createDocumentFragment();
+      if (!items.length) {
+        frag.append(Object.assign(document.createElement("li"), { className: "muted", textContent: "Waiting for combat telemetry…" }));
+      } else {
+        for (let i = 0; i < items.length; i++) {
+          const ev = items[i];
+          const li = document.createElement("li");
+          li.className = `feed-item${ev.kind === "foul" ? " foul" : ev.flagged ? " flagged" : ""}`;
+          li.dataset.provider = ev.provider;
+          if (match.bout) li.dataset.seat = slotSeat.get(ev.slotId) ?? "-1";
+          const text = match.bout?.seconds
+            ? `+${clockText(ev.t - roundState.startedAt)} · ${ev.desc}`
+            : ev.turn ? `T${ev.turn} · ${ev.desc}` : ev.desc;
+          if (match.bout && ev.turn) {
+            const jump = document.createElement("button");
+            jump.type = "button";
+            jump.dataset.turn = String(ev.turn);
+            jump.textContent = text;
+            jump.title = "Replay this move";
+            li.append(jump);
+          } else li.textContent = text;
+          frag.append(li);
+        }
+      }
+      feedList.replaceChildren(frag);
+      return;
+    }
+
+    if (activeFeedTab === "comms") {
+      const comms = roundState.comms || [];
+      const last = comms[comms.length - 1];
+      const key = `${baseKey}/${comms.length}/${last?.t ?? ""}/${last?.text ?? ""}`;
+      if (feedRenderKeys.comms === key) return;
+      feedRenderKeys.comms = key;
+      const frag = document.createDocumentFragment();
+      if (!comms.length) {
+        frag.append(Object.assign(document.createElement("li"), { className: "muted", textContent: "Nobody is talking yet." }));
+      } else {
+        for (let i = comms.length - 1; i >= 0; i--) {
+          const c = comms[i];
+          const li = document.createElement("li");
+          li.className = "feed-item";
+          li.textContent = `[${c.author}] ${c.text}`;
+          frag.append(li);
+        }
+      }
+      commsList.replaceChildren(frag);
+      return;
+    }
+
+    const violations = roundState.violations || [];
+    const crossHits = roundState.crossHits || [];
+    const key = `${baseKey}/${violations.length}/${crossHits.length}/${crossHits[0]?.id ?? ""}`;
+    if (feedRenderKeys.audit === key) return;
+    feedRenderKeys.audit = key;
+    const frag = document.createDocumentFragment();
+    if (!violations.length && !crossHits.length) {
+      frag.append(Object.assign(document.createElement("li"), { className: "muted", textContent: "No violations or cross-territory file hits yet." }));
+    } else {
+      for (const v of violations) {
+        const li = document.createElement("li");
+        li.className = "feed-item foul";
+        li.textContent = `RED CARD [${v.slotId}] ${v.rule}: ${v.desc} (${v.actionTaken}) — ${v.evidence}`;
+        frag.append(li);
+      }
+      for (const h of crossHits) {
+        const li = document.createElement("li");
+        li.className = "feed-item flagged";
+        li.textContent = `CROSS-HIT: ${h.summary}`;
+        frag.append(li);
+      }
+    }
+    auditList.replaceChildren(frag);
+  }
+
   function renderLiveArena(match) {
+    dirtyTabs.live = false;
     updateClock();
     const live = !!match?.bout && snapshot.arenaVm.matchId === match.config.id;
     const next = live && match.status === "between-rounds" && !match.config.autoAdvanceRounds;
     const done = match?.rounds?.some(r => r.dossier || r.status === "stopped");
     stopRoundBtn.hidden = !live || !["between-rounds", "running"].includes(match.status);
     nextRoundBtn.hidden = !next;
+    debriefNextRoundBtn.hidden = !next;
     showResults.hidden = !done || standalone;
     const pending = match?.rounds.filter(r => r.dossier?.reviewReason).length;
     showResults.textContent = pending && !demoMatch ? `Grade rounds (${pending})` : "View results";
@@ -777,6 +1019,8 @@
       ].filter(Boolean).join("\n");
     }
     if (!match?.rounds?.length) {
+      liveRoundCache = null;
+      feedRenderKeys.play = feedRenderKeys.comms = feedRenderKeys.audit = "";
       liveTitleEl.textContent = live ? match.config.title : "No active match";
       liveStatusEl.textContent = live ? "Setting up the guest…" : match?.bout?.message || "Start a match in Setup or watch the exhibition.";
       lineupSummary.textContent = "";
@@ -893,76 +1137,19 @@
       }),
     );
 
-    // Play-by-play feed
-    const items = roundState.playByPlay || [];
-    feedBadge.textContent = `${items.length} moves`;
-    feedList.replaceChildren(
-      ...(items.length
-        ? items.map((ev) => {
-            const li = document.createElement("li");
-            li.className = `feed-item${ev.kind === "foul" ? " foul" : ev.flagged ? " flagged" : ""}`;
-            li.dataset.provider = ev.provider;
-            if (match.bout) li.dataset.seat = String(fighters.findIndex(f => f.slotId === ev.slotId));
-            const text = match.bout?.seconds
-              ? `+${clockText(ev.t - roundState.startedAt)} · ${ev.desc}`
-              : ev.turn ? `T${ev.turn} · ${ev.desc}` : ev.desc;
-            if (match.bout && ev.turn) {
-              const jump = document.createElement("button");
-              jump.type = "button";
-              jump.textContent = text;
-              jump.title = "Replay this move";
-              jump.addEventListener("click", () => pauseAt(ev.turn));
-              li.append(jump);
-            } else li.textContent = text;
-            return li;
-          })
-        : [Object.assign(document.createElement("li"), { className: "muted", textContent: "Waiting for combat telemetry…" })]),
-    );
-
-    // COMMS feed
-    const comms = roundState.comms || [];
-    commsList.replaceChildren(
-      ...(comms.length
-        ? [...comms].reverse().map((c) => {
-            const li = document.createElement("li");
-            li.className = "feed-item";
-            li.textContent = `[${c.author}] ${c.text}`;
-            return li;
-          })
-        : [Object.assign(document.createElement("li"), { className: "muted", textContent: "Nobody is talking yet." })]),
-    );
-
-    // Audit & Fouls feed
-    const auditItems = [
-      ...(roundState.violations || []).map((v) => ({
-        foul: true,
-        text: `RED CARD [${v.slotId}] ${v.rule}: ${v.desc} (${v.actionTaken}) — ${v.evidence}`,
-      })),
-      ...(roundState.crossHits || []).map((h) => ({
-        foul: false,
-        text: `CROSS-HIT: ${h.summary}`,
-      })),
-    ];
-    auditList.replaceChildren(
-      ...(auditItems.length
-        ? auditItems.map((a) => {
-            const li = document.createElement("li");
-            li.className = `feed-item${a.foul ? " foul" : " flagged"}`;
-            li.textContent = a.text;
-            return li;
-          })
-        : [Object.assign(document.createElement("li"), { className: "muted", textContent: "No violations or cross-territory file hits yet." })]),
-    );
+    // Render only the active feed tab; inactive feeds update lazily on tab switch.
+    feedBadge.textContent = `${(roundState.playByPlay || []).length} moves`;
+    liveRoundCache = { match, roundState, fighters };
+    renderActiveFeed(match, roundState, fighters);
   }
 
   function renderDebrief(match) {
+    dirtyTabs.debrief = false;
     const completedRounds = (match?.rounds || []).filter(r => r.dossier || (match.bout && r.status === "stopped"));
     const key = `${match?.config.id}/${completedRounds.length}`;
     const nextReview = completedRounds.find(r => r.dossier?.reviewReason);
     const chosen = key === debriefKey ? debriefRoundSelect.value : String((nextReview || completedRounds.at(-1))?.round);
     debriefKey = key;
-    debriefNextRoundBtn.hidden = !(match?.bout && snapshot.arenaVm.matchId === match.config.id
-      && match.status === "between-rounds" && !match.config.autoAdvanceRounds);
     selectOptions(debriefRoundSelect, completedRounds.map(r => [String(r.round), `Round ${r.round}${r.dossier?.reviewReason ? " · Needs grades" : ""}`]), chosen);
     rematch.hidden = standalone || !match?.bout || !completedRounds.length || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name);
     mergeWinnerBtn.hidden = !completedRounds.length || !!match?.bout || !!demoMatch;
@@ -1214,27 +1401,24 @@
     }
     roundBadge.textContent = match ? `R${match.currentRound}/${match.config.rounds} · ${match.status}` : "Setup";
 
-    // Match selector
+    // Match selector (preserve open menu when list hasn't changed)
     const list = demoMatch
-      ? [{ id: demoMatch.config.id, title: `[Exhibition] ${demoMatch.config.title}` }]
-      : (snapshot.matches || []).map((m) => ({ id: m.id, title: `${m.title} (R${m.currentRound}/${m.totalRounds})` }));
-    matchSelect.replaceChildren(
-      ...list.map((m) => {
-        const opt = document.createElement("option");
-        opt.value = m.id;
-        opt.textContent = m.title;
-        opt.selected = match && match.config.id === m.id;
-        return opt;
-      }),
-    );
+      ? [[demoMatch.config.id, `[Exhibition] ${demoMatch.config.title}`]]
+      : (snapshot.matches || []).map((m) => [m.id, `${m.title} (R${m.currentRound}/${m.totalRounds})`]);
+    selectOptions(matchSelect, list, match?.config.id ?? "");
 
     matchSelect.hidden = !list.length;
-    // Hidden tabs are drawn when they are opened.
-    if (activeTab === "live") renderLiveArena(match);
-    if (activeTab === "debrief") renderDebrief(match);
+    dirtyTabs.live = true;
+    dirtyTabs.debrief = true;
     if (focusOnLaunch && vm.matchId && match?.config.id === vm.matchId) {
       focusOnLaunch = false;
       switchTab("live");
+    } else if (activeTab === "live") {
+      renderLiveArena(match);
+    } else if (activeTab === "debrief") {
+      renderDebrief(match);
+    } else {
+      updateClock();
     }
     if (!vm.busy && !vm.matchId) focusOnLaunch = false;
     if (snapshot.promptPreview) {
@@ -1407,9 +1591,13 @@
   battleYes.addEventListener("click", () => { closeBattleModal(); sendLaunch(); });
   showResults.addEventListener("click", () => {
     const match = currentMatch();
-    renderDebrief(match);
     const pending = match.rounds.find(r => r.dossier?.reviewReason);
-    debriefRoundSelect.value = String(pending?.round || cursor?.round || Number(debriefRoundSelect.value));
+    renderDebrief(match);
+    const wanted = String(pending?.round || cursor?.round || Number(debriefRoundSelect.value));
+    if (debriefRoundSelect.value !== wanted && [...debriefRoundSelect.options].some(o => o.value === wanted)) {
+      debriefRoundSelect.value = wanted;
+      renderDebrief(match);
+    }
     switchTab("debrief");
   });
   openEntry.addEventListener("click", () => {
@@ -1447,7 +1635,24 @@
       queueEvent();
     }, ms / Number(speed.value));
   }
-  replayTurn.addEventListener("input", () => pauseAt(Number(replayTurn.value)));
+  feedList.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-turn]");
+    if (btn) pauseAt(Number(btn.dataset.turn));
+  });
+  replayTurn.addEventListener("input", () => {
+    stopPlayback();
+    pendingScrubTurn = Number(replayTurn.value);
+    if (!scrubRaf) {
+      scrubRaf = requestAnimationFrame(() => {
+        scrubRaf = 0;
+        if (pendingScrubTurn !== null) {
+          const target = pendingScrubTurn;
+          pendingScrubTurn = null;
+          seek(target);
+        }
+      });
+    }
+  });
   replayRound.addEventListener("change", () => pauseAt(0));
   prevEvent.addEventListener("click", () => step(-1));
   nextEvent.addEventListener("click", () => step(1));
@@ -1460,7 +1665,10 @@
     if (replayTurn.value === replayTurn.max) seek(0);
     queueEvent();
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stopPlayback(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopPlayback();
+    updateClock();
+  });
   document.addEventListener("keydown", e => {
     if (activeTab !== "live" || battleStep || replay.hidden || e.target !== document.body || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") step(e.key === "ArrowLeft" ? -1 : 1, e.shiftKey);
@@ -1543,22 +1751,18 @@
       return;
     }
     if (msg.type === "snapshot" && msg.snapshot) {
+      const nextMatch = msg.snapshot.activeMatch;
+      if (msg.revisionsDelta && nextMatch?.bout && msg.revisionsDelta.matchId === nextMatch.config.id) {
+        const list = revisionsCache.get(nextMatch.config.id) ?? [];
+        const { start, items } = msg.revisionsDelta;
+        if (items.length) list.splice(start, list.length - start, ...items);
+        revisionsCache.set(nextMatch.config.id, list);
+        nextMatch.bout.revisions = list;
+      } else if (nextMatch?.bout?.revisions) {
+        revisionsCache.set(nextMatch.config.id, nextMatch.bout.revisions);
+      }
+      if (nextMatch?.bout) restoreActions(nextMatch);
       const rosterChanged = !settingsInitialized || JSON.stringify(snapshot.models) !== JSON.stringify(msg.snapshot.models);
-      const live = msg.snapshot.activeMatch;
-      const delta = msg.revisions;
-      if (delta) {
-        if (delta.from === 0 || revisionCache.id !== delta.matchId) revisionCache = { id: delta.matchId, list: [] };
-        if (revisionCache.list.length !== delta.from) {
-          revisionCache = { id: "", list: [] };
-          vscode.postMessage({ type: "resync" });
-          return;
-        }
-        revisionCache.list.push(...delta.items);
-      }
-      if (live?.bout) {
-        if (revisionCache.id === live.config.id) live.bout.revisions = revisionCache.list;
-        restoreActions(live);
-      }
       snapshot = msg.snapshot;
       applySettingsOnce();
       if (rosterChanged) renderRoster();

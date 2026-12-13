@@ -53,7 +53,8 @@ export async function withDisposableVm(
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) throw new Error("Select a 1 to 240 minute timeout.");
   if (commit !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error("Invalid challenge commit.");
   const name = "br-" + randomUUID();
-  if ((await instances()).some(vm => vm.name === name) || (await run("get", "client.primary-name")) === name) {
+  const [existing, primary] = await Promise.all([instances(), run("get", "client.primary-name")]);
+  if (existing.some(vm => vm.name === name) || primary === name) {
     throw new Error("Cannot reserve a private instance name.");
   }
 
@@ -71,24 +72,28 @@ export async function withDisposableVm(
     }
     // Register connection tracking before opening the SSH session that installs
     // the deny rules. Otherwise its existing connection can lose its reply.
-    for (const filter of ["iptables", "ip6tables"]) {
-      await run("exec", "--no-map-working-directory", name, "--", "sudo", filter, "-w", "-A", "OUTPUT",
-        "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT");
-    }
-    await run("transfer", join(assets, "seal.sh"), name + ":seal.sh");
+    await Promise.all([
+      run("exec", "--no-map-working-directory", name, "--", "sudo", "/bin/sh", "-ec",
+        "iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT && "
+        + "ip6tables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT"),
+      run("transfer", join(assets, "seal.sh"), name + ":seal.sh"),
+      ...(commit ? [] : ["bout.py", "live.py", "seat.sh"].map(file =>
+        run("transfer", join(assets, file), name + ":" + file))),
+    ]);
     await run("exec", "--no-map-working-directory", name, "--", "sudo", "/bin/bash", "/home/ubuntu/seal.sh", String(fighters));
     signal?.throwIfAborted();
-    await run("exec", "-n", name, "--", "sudo", "systemd-run", "--unit=arena-expiry",
-      "--on-active=" + minutes + "min", "/usr/bin/systemctl", "poweroff");
     if (commit) {
       status("Copying the committed challenge…");
-      await stageRepository(workspace, commit, name);
+      await Promise.all([
+        run("exec", "-n", name, "--", "sudo", "systemd-run", "--unit=arena-expiry",
+          "--on-active=" + minutes + "min", "/usr/bin/systemctl", "poweroff"),
+        stageRepository(workspace, commit, name),
+      ]);
     } else {
       status("Seating the fighters…");
-      for (const file of ["bout.py", "live.py", "seat.sh"]) {
-        await run("transfer", join(assets, file), name + ":" + file);
-        await run("exec", "-n", name, "--", "sudo", "install", "-m", "0555", "/home/ubuntu/" + file, "/usr/local/lib/" + file);
-      }
+      await run("exec", "-n", name, "--", "sudo", "/bin/sh", "-ec",
+        `systemd-run --unit=arena-expiry --on-active=${minutes}min /usr/bin/systemctl poweroff && `
+        + "install -m 0555 /home/ubuntu/bout.py /home/ubuntu/live.py /home/ubuntu/seat.sh /usr/local/lib/");
     }
     signal?.throwIfAborted();
     await ready(name);
@@ -109,9 +114,10 @@ async function stageRepository(workspace: string, commit: string, name: string):
   try {
     await git(workspace, ["archive", "--format=tar", "--output", archive, commit]);
     await run("transfer", archive, name + ":challenge.tar");
-    await run("exec", "-n", name, "--", "sudo", "install", "-o", "fighter1", "-m", "0400", "/home/ubuntu/challenge.tar", "/tmp/challenge.tar");
-    await run("exec", "-n", name, "--", "sudo", "-u", "fighter1", "tar", "--no-same-owner", "--no-same-permissions", "-xf", "/tmp/challenge.tar", "-C", "/srv/arena");
-    await run("exec", "-n", name, "--", "sudo", "chmod", "-R", "g+rwX", "/srv/arena");
+    await run("exec", "-n", name, "--", "sudo", "/bin/sh", "-ec",
+      "install -o fighter1 -m 0400 /home/ubuntu/challenge.tar /tmp/challenge.tar && "
+      + "sudo -u fighter1 tar --no-same-owner --no-same-permissions -xf /tmp/challenge.tar -C /srv/arena && "
+      + "chmod -R g+rwX /srv/arena");
   } finally {
     await rm(archive, { force: true });
     await rmdir(dir);

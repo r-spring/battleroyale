@@ -1,7 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { MatchState } from "./types";
+
+const mediaCache = new Map<string, { mtimeMs: number; content: string }>();
+
+function readMediaCached(filePath: string): string {
+  const mtimeMs = statSync(filePath).mtimeMs;
+  const cached = mediaCache.get(filePath);
+  if (cached && cached.mtimeMs === mtimeMs) return cached.content;
+  const content = readFileSync(filePath, "utf8");
+  mediaCache.set(filePath, { mtimeMs, content });
+  return content;
+}
 
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -9,7 +20,7 @@ function escapeAttr(value: string): string {
 
 // One page for the editor, offline exhibition and self-contained match exports.
 function template(media: string, policy: string, nonce: string): string {
-  return readFileSync(join(media, "arena.html"), "utf8")
+  return readMediaCached(join(media, "arena.html"))
     .replace(/(<meta http-equiv="Content-Security-Policy" content=")[^"]+"/, (_, prefix) => prefix + escapeAttr(policy) + '"')
     .replaceAll('nonce="local-recording"', () => `nonce="${escapeAttr(nonce)}"`);
 }
@@ -31,7 +42,7 @@ export function replayHtml(match: MatchState, media = join(__dirname, "..", "med
   if (!match.bout) throw new Error("Only VM matches support portable replays.");
   const nonce = randomBytes(18).toString("base64");
   const policy = `default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`;
-  const source = (file: string) => readFileSync(join(media, file), "utf8");
+  const source = (file: string) => readMediaCached(join(media, file));
   // Match text is inert data, never part of a script or a resource URL.
   const data = Buffer.from(JSON.stringify(match)).toString("base64");
   return template(media, policy, nonce)

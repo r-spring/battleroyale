@@ -96,9 +96,9 @@ export async function repoTopLevel(dir: string): Promise<string> {
 }
 
 export async function currentHead(repoRoot: string): Promise<{ branch: string; commit: string }> {
-  const commit = await git(repoRoot, ["rev-parse", "HEAD"]);
-  const branch = await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "HEAD");
-  return { branch, commit };
+  const out = await git(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]);
+  const [commit, branch] = out.split(/\r?\n/);
+  return { branch: branch || "HEAD", commit };
 }
 
 /**
@@ -168,8 +168,10 @@ export async function worktreeDiffStat(worktreePath: string, baseCommit: string)
   try {
     // Compare working tree + index + committed changes since baseCommit.
     // Using diff --shortstat against baseCommit covers both committed and staged/unstaged tracked changes.
-    const tracked = await git(worktreePath, ["diff", "--shortstat", baseCommit]).catch(() => "");
-    const untrackedRaw = await git(worktreePath, ["ls-files", "--others", "--exclude-standard"]).catch(() => "");
+    const [tracked, untrackedRaw] = await Promise.all([
+      git(worktreePath, ["diff", "--shortstat", baseCommit]).catch(() => ""),
+      git(worktreePath, ["ls-files", "--others", "--exclude-standard"]).catch(() => ""),
+    ]);
     const untrackedFiles = untrackedRaw ? untrackedRaw.split(/\r?\n/).filter(Boolean).length : 0;
 
     let files = 0;

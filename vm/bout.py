@@ -1,5 +1,7 @@
 """One simultaneous turn. Only this bundled interpreter runs in the guest."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import json
 import operator
 import os
@@ -12,69 +14,144 @@ ARENA = Path("/srv/arena")
 OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
              ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
 FUNCTIONS = {"abs": abs, "min": min, "max": max}
+LIMIT = 10**12
+
+
+def _compile_node(node):
+    """Validate and compile a small integer expression AST into a fast evaluator."""
+    if isinstance(node, ast.Name) and node.id == "x":
+        return lambda x: x
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        val = node.value
+        if abs(val) > LIMIT:
+            raise ValueError("Integer limit exceeded")
+        return lambda _x, v=val: v
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = _compile_node(node.operand)
+        def _neg(x, fn=inner):
+            res = -fn(x)
+            if abs(res) > LIMIT:
+                raise ValueError("Integer limit exceeded")
+            return res
+        return _neg
+    if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
+        left = _compile_node(node.left)
+        right = _compile_node(node.right)
+        op = OPERATORS[type(node.op)]
+        def _bin(x, lf=left, rf=right, fn=op):
+            res = fn(lf(x), rf(x))
+            if abs(res) > LIMIT:
+                raise ValueError("Integer limit exceeded")
+            return res
+        return _bin
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in FUNCTIONS and not node.keywords and len(node.args) <= 4):
+        args = tuple(_compile_node(arg) for arg in node.args)
+        fn = FUNCTIONS[node.func.id]
+        def _call(x, f=fn, afs=args):
+            res = f(*(a(x) for a in afs))
+            if abs(res) > LIMIT:
+                raise ValueError("Integer limit exceeded")
+            return res
+        return _call
+    raise ValueError("Unsupported expression")
+
+
+@lru_cache(maxsize=1024)
+def _parse_expr(expression):
+    if not expression or len(expression) > 160:
+        return None
+    try:
+        tree = ast.parse(expression, mode="eval")
+        if sum(1 for _ in ast.walk(tree)) > 64:
+            return None
+        return _compile_node(tree.body)
+    except (ValueError, SyntaxError, ArithmeticError, TypeError, RecursionError):
+        return None
 
 
 def calculate(node, x):
     """Interpret a small integer expression, never run Python supplied by a player."""
-    if isinstance(node, ast.Name) and node.id == "x":
-        result = x
-    elif isinstance(node, ast.Constant) and type(node.value) is int:
-        result = node.value
-    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        result = -calculate(node.operand, x)
-    elif isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
-        result = OPERATORS[type(node.op)](calculate(node.left, x), calculate(node.right, x))
-    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-          and node.func.id in FUNCTIONS and not node.keywords and len(node.args) <= 4):
-        result = FUNCTIONS[node.func.id](*(calculate(arg, x) for arg in node.args))
-    else:
-        raise ValueError("Unsupported expression")
-    if abs(result) > 10**12:
-        raise ValueError("Integer limit exceeded")
-    return result
+    return _compile_node(node)(x)
 
 
 def grade(expression, cases):
-    if not expression or len(expression) > 160:
+    fn = _parse_expr(expression)
+    if fn is None:
         return -1
     try:
-        tree = ast.parse(expression, mode="eval")
-        if sum(1 for _ in ast.walk(tree)) > 64:
-            return -1
-        return sum(calculate(tree.body, x) == expected for x, expected in cases)
+        return sum(fn(x) == expected for x, expected in cases)
     except (ValueError, SyntaxError, ArithmeticError, TypeError, RecursionError):
         return -1
 
 
+_BASE_TEMPLATES = ("x", "x * x", "abs(x)", "x * (x + 1) // 2", "x * (x - 1) // 2") + tuple(
+    expr for n in range(2, 10) for expr in (
+        f"x // {n}", f"x % {n}", f"max(x, {n})", f"min(x, {n})",
+        f"(x + {n - 1}) // {n}", f"x + x // {n}", f"x - x // {n}",
+    )
+)
+
+
 def propose(cases, turn, style, rng):
     # Search programs in stages. Each policy starts with a different grammar.
-    templates = ["x", "x * x", "abs(x)", "x * (x + 1) // 2", "x * (x - 1) // 2"]
-    for n in range(2, 10):
-        templates.extend([f"x // {n}", f"x % {n}", f"max(x, {n})", f"min(x, {n})",
-                          f"(x + {n - 1}) // {n}", f"x + x // {n}", f"x - x // {n}"])
+    templates = list(_BASE_TEMPLATES)
     rng.shuffle(templates)
     if turn == 1:
         prefix = {"speedrunner": "x", "fortress-engineer": "abs(x)",
                   "chaos-saboteur": "x % 3", "spy-counterintel": "x * x"}
         templates = [prefix.get(style, "x")] + templates[:5]
-    programs = {"x", "0"}
+
+    best_score = -1
+    best_neg_len = 0
+    best_text = "0"
+
+    def consider(text, est_score=None):
+        nonlocal best_score, best_neg_len, best_text
+        neg_len = -len(text)
+        if est_score is not None:
+            if est_score < best_score or (est_score == best_score and (neg_len < best_neg_len or (neg_len == best_neg_len and text >= best_text))):
+                return
+        score = grade(text, cases)
+        if score > best_score or (score == best_score and (neg_len > best_neg_len or (neg_len == best_neg_len and text < best_text))):
+            best_score = score
+            best_neg_len = neg_len
+            best_text = text
+
+    consider("0")
+    consider("x")
+    for _, y in cases:
+        consider(str(y))
+
     for term in templates:
-        tree = ast.parse(term, mode="eval").body
-        values = [(calculate(tree, x), y) for x, y in cases]
-        # Fit integer scale and offset to pairs of examples.
+        fn = _parse_expr(term)
+        if fn is None:
+            continue
+        values = [(fn(x), y) for x, y in cases]
+        consider(term, sum(a == y for a, y in values))
+        # Fit integer scale and offset to pairs of examples directly in integer math.
+        seen_pairs = set()
         for a, b in values[:4]:
             for c, d in values:
                 if a == c or (d - b) % (c - a):
                     continue
                 factor = (d - b) // (c - a)
                 offset = b - factor * a
+                pair = (factor, offset)
+                if pair in seen_pairs:
+                    continue
+                seen_pairs.add(pair)
+                est = 0
+                for va, vy in values:
+                    if factor * va + offset == vy:
+                        est += 1
+                if est < best_score:
+                    continue
                 text = term if factor == 1 else f"{factor} * ({term})"
                 if offset:
                     text += f" + {offset}" if offset > 0 else f" - {-offset}"
-                programs.add(text)
-        programs.add(term)
-    programs.update(str(y) for _, y in cases)
-    return max(sorted(programs), key=lambda text: (grade(text, cases), -len(text)))
+                consider(text, est)
+    return best_text
 
 
 def strategy(player, state):
@@ -143,9 +220,20 @@ def resolve(state):
         player["passed"] = max(0, grade(player["text"], cases)) if cases else 0
         results.append({"text": player["text"], "backup": player["backup"], "hit": False,
                         "blocked": 0, "landed": False, "action": "out", "say": ""})
-    for player in players:
-        move = {} if player["out"] else as_fighter(player["seat"], {"player": player, "state": state})
-        moves.append(move if isinstance(move, dict) else {})
+    active_players = [p for p in players if not p["out"]]
+    if len(active_players) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(active_players), 8)) as pool:
+            decided = dict(zip(
+                (p["seat"] for p in active_players),
+                pool.map(lambda p: as_fighter(p["seat"], {"player": p, "state": state}), active_players),
+            ))
+        for player in players:
+            move = {} if player["out"] else decided.get(player["seat"])
+            moves.append(move if isinstance(move, dict) else {})
+    else:
+        for player in players:
+            move = {} if player["out"] else as_fighter(player["seat"], {"player": player, "state": state})
+            moves.append(move if isinstance(move, dict) else {})
 
     # Players decide against the same snapshot. Resolve writes and shields first.
     for player, move, row in zip(players, moves, results):
@@ -190,10 +278,15 @@ def resolve(state):
                 victim.update(backup=victim["text"], text=changed, hit=True)
                 attacker["landed"] = True
 
-    for seat, row in enumerate(results, 1):
+    for row in results:
         if cases:
             row["passed"] = max(0, grade(row["text"], cases))
-        as_fighter(seat, {"seat": seat, "save": row["text"]})
+    if len(results) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(results), 8)) as pool:
+            list(pool.map(lambda item: as_fighter(item[0], {"seat": item[0], "save": item[1]["text"]}), enumerate(results, 1)))
+    else:
+        for seat, row in enumerate(results, 1):
+            as_fighter(seat, {"seat": seat, "save": row["text"]})
     return results
 
 
