@@ -104,11 +104,12 @@ export class ModelGateway {
   private readonly entries = new Map<string, Discovery>();
   private readonly homes = new Map<string, string>();
   private readonly lifetime = new AbortController();
-  readonly accounts: ArenaAccount[] = providers.map(provider => ({
+  readonly accounts: ArenaAccount[] = [];
+  private readonly profiles: ArenaAccount[] = providers.map(provider => ({
     id: provider, provider, name: CLIS[provider].name, state: "unchecked", detail: "Not checked",
   }));
 
-  constructor() {
+  constructor(selected: readonly string[] = []) {
     for (const p of providers) {
       if (p === "antigravity") continue;
       try {
@@ -116,9 +117,26 @@ export class ModelGateway {
           if (entry.isDirectory() && !entry.name.startsWith(".")) this.register(p, entry.name);
         }
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.accounts.find(a => a.provider === p)!.detail = "Cannot read additional profiles";
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.profiles.find(a => a.provider === p)!.detail = "Cannot read additional profiles";
       }
     }
+    for (const id of selected) this.add(id);
+  }
+
+  available() {
+    return this.profiles.filter(p => !this.accounts.some(a => a.id === p.id));
+  }
+
+  add(id: string) {
+    const profile = this.available().find(p => p.id === id);
+    if (profile) this.accounts.push({ ...profile });
+  }
+
+  remove(id: string) {
+    const index = this.accounts.findIndex(a => a.id === id && !busy(a));
+    if (index < 0) return;
+    this.accounts.splice(index, 1);
+    this.entries.delete(id);
   }
 
   private root(provider: ArenaProvider) { return join(homedir(), "." + provider + "-accounts"); }
@@ -126,7 +144,7 @@ export class ModelGateway {
   private register(provider: ArenaProvider, label: string) {
     const id = provider + "@" + createHash("sha256").update(label).digest("hex").slice(0, 16);
     this.homes.set(id, join(this.root(provider), label));
-    this.accounts.push({ id, provider, name: CLIS[provider].name + " · " + label, state: "unchecked", detail: "Not checked" });
+    this.profiles.push({ id, provider, name: CLIS[provider].name + " · " + label, state: "unchecked", detail: "Not checked" });
     return id;
   }
 
@@ -135,12 +153,14 @@ export class ModelGateway {
     mkdirSync(this.root(provider), { recursive: true, mode: 0o700 });
     try { mkdirSync(join(this.root(provider), label), { mode: 0o700 }); }
     catch { throw new Error("Choose a new profile name. That folder already exists or is unavailable."); }
-    return this.register(provider, label);
+    const id = this.register(provider, label);
+    this.add(id);
+    return id;
   }
 
   get connecting(): boolean { return this.accounts.some(busy); }
 
-  async refresh(id: string, changed: () => void, login?: (home?: string) => Promise<void>) {
+  async refresh(id: string, changed: () => void, login?: (home?: string) => Promise<void>, logout = false) {
     const account = this.accounts.find(a => a.id === id);
     if (!account || busy(account) || this.lifetime.signal.aborted) return;
     const { provider } = account;
@@ -158,7 +178,12 @@ export class ModelGateway {
       return;
     }
     try {
-      if (login) {
+      if (logout) {
+        update("checking", "Signing out…");
+        const args = provider === "claude" ? ["auth", "logout"] : ["logout"];
+        const result = await runCli(provider, args, AbortSignal.timeout(30_000), "", undefined, false, home);
+        if (result.code !== 0) throw new Error("Sign-out failed");
+      } else if (login) {
         update("signingIn", "Finish sign-in in VS Code");
         await login(home);
       }
@@ -179,7 +204,7 @@ export class ModelGateway {
       const n = data.models.length;
       update("ready", data.billing + " · " + n + (n === 1 ? " model" : " models"));
     } catch {
-      update("error", "Couldn’t check access. Refresh or sign in again.");
+      update("error", logout ? "Couldn’t confirm sign-out. Refresh to check." : "Couldn’t check access. Refresh or sign in again.");
     }
   }
 

@@ -350,14 +350,15 @@
     const accounts = snapshot.accounts || [];
     const ready = accounts.filter(a => a.state === "ready").length;
     const checked = accounts.some(a => a.state !== "unchecked");
-    catalogChips.textContent = checked ? `${ready} of ${accounts.length} ready · ${snapshot.models.length} models` : "Already signed in? Find your models.";
+    catalogChips.textContent = !accounts.length ? "No accounts added." : checked ? `${ready} of ${accounts.length} ready · ${snapshot.models.length} models` : "Refresh to reconnect your accounts.";
     document.getElementById("add-account").disabled = busy || !!snapshot.connecting;
     const quickModels = document.getElementById("quick-models");
     quickModels.hidden = snapshot.models.length < 2;
     quickModels.disabled = busy || !!snapshot.connecting || snapshot.arenaVm.available === false;
-    refreshCatalogBtn.textContent = snapshot.connecting ? "Connecting…" : checked ? "Refresh all" : "Find accounts";
+    refreshCatalogBtn.hidden = !accounts.length;
+    refreshCatalogBtn.textContent = snapshot.connecting ? "Connecting…" : "Refresh all";
     refreshCatalogBtn.disabled = busy || !!snapshot.connecting;
-    const key = JSON.stringify([accounts, busy]);
+    const key = JSON.stringify([accounts, busy, snapshot.connecting]);
     if (cliList.dataset.rendered === key) return;
     cliList.dataset.rendered = key;
     cliList.replaceChildren(...accounts.map(({ id, provider, name, state, detail, identity, quotas }) => {
@@ -386,14 +387,20 @@
         if (!quotas?.length) details.append("Quota unavailable from CLI.");
         info.append(details);
       }
-      const action = document.createElement("button");
-      action.type = "button";
-      action.textContent = state === "ready" ? "Sign in again" : state === "missing" ? "Retry"
-        : state === "checking" ? "Checking…" : state === "signingIn" ? "Signing in…" : "Sign in";
-      action.setAttribute("aria-label", `${name} · ${action.textContent}`);
-      action.disabled = busy || state === "checking" || state === "signingIn";
-      action.addEventListener("click", () => vscode.postMessage({ type: state === "missing" ? "refreshCatalog" : "signIn", accountId: id }));
-      row.append(info, action);
+      row.append(info);
+      const addAction = (label, type) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.setAttribute("aria-label", `${name} · ${label}`);
+        button.disabled = busy || !!snapshot.connecting;
+        button.addEventListener("click", () => vscode.postMessage({ type, accountId: id }));
+        row.append(button);
+      };
+      if (state === "missing" || state === "unchecked") addAction("Connect", "refreshCatalog");
+      if (state === "signedOut" || state === "error") addAction("Sign in", "signIn");
+      if (["ready", "error", "unchecked"].includes(state)) addAction("Sign out", "signOut");
+      addAction("Remove", "removeAccount");
       return row;
     }));
   }
@@ -469,9 +476,11 @@
         return { reason: "Code challenges need a model in every seat.", target, action: fillSeats.textContent, run: () => fillSeats.click() };
       }
       if (!snapshot.models.length) {
-        const unchecked = snapshot.accounts?.some(a => a.state === "unchecked");
+        if (!snapshot.accounts?.length) return { reason: "Add an account to choose models.", action: "Add account",
+          run: () => document.getElementById("add-account").click() };
+        const unchecked = snapshot.accounts.some(a => a.state === "unchecked");
         return { reason: code ? "Connect a CLI to play a code challenge." : "Reconnect saved models or use house bots.",
-          action: unchecked ? "Find accounts" : "View accounts",
+          action: unchecked ? "Refresh all" : "View accounts",
           run: () => { focusField(refreshCatalogBtn); if (unchecked) refreshCatalogBtn.click(); } };
       }
       return { reason: `Choose a connected model for ${fighter.label}.`, target, action: "Choose model" };

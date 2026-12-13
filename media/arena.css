@@ -428,6 +428,7 @@ textarea:focus-visible {
 #cli-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 6px; margin: var(--s2) 0; }
 .cli-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
   padding: 6px 8px;
@@ -440,7 +441,7 @@ textarea:focus-visible {
 .cli-row[data-provider="antigravity"] { --accent: var(--antigravity-neon); }
 .cli-row[data-state="ready"] { border-color: var(--accent); }
 .cli-row[data-state="ready"] strong::before { content: "✓ "; color: var(--accent); }
-.cli-row > div { flex: 1; }
+.cli-row > div { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
 .cli-row .muted { display: block; }
 #fill-seats { border-color: var(--codex-neon); }
 .cli-row details { margin-top: 3px; font-size: var(--fs-small); }

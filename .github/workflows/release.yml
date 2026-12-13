@@ -13,6 +13,7 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run package
+      - run: node --test --test-name-pattern='workspace accounts' test/cliAccounts.test.js
       - name: Check packaged roster and publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -22,7 +23,7 @@ jobs:
           file="battle-royale-$version.vsix"
           unzip -p "$file" extension/media/arena.html > roster.html
           grep -F 'id="add-account"' roster.html
-          grep -F 'Find accounts' roster.html
+          grep -F '+ Add account' roster.html
           unzip -t "$file" extension/out/modelGateway.js
           sha256sum "$file" > SHA256SUMS
           gh release create "v$version" "$file" SHA256SUMS --target "$GITHUB_SHA" --title "Battle Royale $version" --generate-notes

@@ -32,7 +32,7 @@ test("CLI fighters send prompt data outside argv and consume only the final repl
 test("find current CLI accounts and publish only their listed models", {
   skip: process.env.BATTLE_ROYALE_CLI_CHECK !== "1",
 }, async t => {
-  const gateway = new ModelGateway();
+  const gateway = new ModelGateway(["claude", "codex", "grok", "antigravity"]);
   try {
     const defaults = gateway.accounts.filter(a => a.id === a.provider);
     await Promise.all(gateway.accounts.map(a => gateway.refresh(a.id, () => {})));
@@ -50,4 +50,20 @@ test("find current CLI accounts and publish only their listed models", {
   } finally {
     gateway.dispose();
   }
+});
+
+test("workspace accounts are opt-in, unique and removable without signing out", () => {
+  const gateway = new ModelGateway();
+  assert.deepEqual(gateway.accounts, []);
+  gateway.add("codex");
+  gateway.add("codex");
+  assert.deepEqual(gateway.accounts.map(a => a.id), ["codex"]);
+  assert.ok(!gateway.available().some(a => a.id === "codex"));
+  const restored = new ModelGateway(gateway.accounts.map(a => a.id));
+  assert.deepEqual(restored.accounts.map(a => a.id), ["codex"]);
+  restored.remove("codex");
+  assert.deepEqual(restored.accounts, []);
+  assert.ok(restored.available().some(a => a.id === "codex"));
+  restored.add("codex");
+  assert.equal(restored.accounts[0].state, "unchecked");
 });

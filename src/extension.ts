@@ -138,7 +138,7 @@ class BattleArenaController {
   private panelReady = false;
   private pendingView?: "setup" | "live" | "debrief";
   private readonly hasMultipass = !!findProgram("multipass");
-  private readonly gateway = new ModelGateway();
+  private readonly gateway: ModelGateway;
   private source?: SourceEntry;
   private readonly loginTerminals = new Set<vscode.Terminal>();
   private advance?: () => void;
@@ -164,6 +164,7 @@ class BattleArenaController {
     private readonly workspaceRoot: string,
     private readonly orchestrator: BattleRoyaleOrchestrator,
   ) {
+    this.gateway = new ModelGateway(context.workspaceState.get<string[]>("selectedCliAccounts", []));
     this.vmPool = new VmStandbyPool({
       assets: this.context.asAbsolutePath("vm"),
       readStandbyLease: () => this.context.workspaceState.get<string>(this.standbyKey),
@@ -210,6 +211,11 @@ class BattleArenaController {
     const targets = this.gateway.accounts.filter(a => accountId === undefined || a.id === accountId);
     await Promise.all(targets.map(a => this.gateway.refresh(a.id, () => this.postSnapshot(true),
       signIn ? home => this.login(a.provider, home) : undefined)));
+  }
+
+  private async saveAccounts() {
+    this.postSnapshot(true);
+    await this.context.workspaceState.update("selectedCliAccounts", this.gateway.accounts.map(a => a.id));
   }
 
   private async login(provider: ArenaProvider, home?: string): Promise<void> {
@@ -434,17 +440,46 @@ class BattleArenaController {
         return;
       }
 
-      if (type === "addAccount" && !this.vmTask && !this.seriesStop) {
-        const choice = await vscode.window.showQuickPick(
-          (["claude", "codex", "grok"] as const).map(provider => ({ provider, label: CLIS[provider].name })),
-          { title: "Add a separate CLI account", placeHolder: "Antigravity uses its active Google account" });
+      if ((type === "removeAccount" || type === "signOut") && typeof msg.accountId === "string") {
+        const account = this.gateway.accounts.find(a => a.id === msg.accountId);
+        if (!account || this.vmTask || this.seriesStop || this.gateway.connecting) return;
+        if (type === "removeAccount") {
+          this.gateway.remove(account.id);
+          await this.saveAccounts();
+        } else {
+          const answer = await vscode.window.showWarningMessage("Sign out of " + account.name + "?",
+            { modal: true, detail: "This signs out the CLI profile in other apps too. To hide it only in this workspace, use Remove." }, "Sign out");
+          if (answer === "Sign out" && !this.vmTask && !this.seriesStop && this.gateway.accounts.includes(account))
+            await this.gateway.refresh(account.id, () => this.postSnapshot(true), undefined, true);
+        }
+        return;
+      }
+
+      if (type === "addAccount" && !this.vmTask && !this.seriesStop && !this.gateway.connecting) {
+        const choice = await vscode.window.showQuickPick([
+          ...this.gateway.available().map(a => ({ provider: a.provider, id: a.id, label: a.name,
+            description: a.id === a.provider ? "Active CLI account" : "Existing profile" })),
+          ...(["claude", "codex", "grok"] as const).map(provider => ({
+            provider, id: "", label: CLIS[provider].name, description: "Create a separate profile" })),
+        ], { title: "Add account", placeHolder: "Choose a CLI account or create a profile" });
         if (!choice || !isProvider(choice.provider)) return;
+        if (this.vmTask || this.seriesStop || this.gateway.connecting) return;
+        if (choice.id) {
+          this.gateway.add(choice.id);
+          await this.saveAccounts();
+          await this.refreshCatalog(choice.id);
+          return;
+        }
         if (!cliCommand(choice.provider, [])) throw new Error("Install the selected CLI first.");
         const label = await vscode.window.showInputBox({
           title: "Name the " + choice.label + " profile", prompt: "A separate CLI folder will be created for this login.",
           placeHolder: "Work", validateInput: name => /^[a-zA-Z0-9][\w -]{0,31}$/.test(name.trim()) ? undefined : "Use 1–32 letters, digits, spaces, hyphens or underscores. Start with a letter or digit.",
         });
-        if (label && !this.vmTask && !this.seriesStop) await this.refreshCatalog(this.gateway.addProfile(choice.provider, label.trim()), true);
+        if (label && !this.vmTask && !this.seriesStop && !this.gateway.connecting) {
+          const id = this.gateway.addProfile(choice.provider, label.trim());
+          await this.saveAccounts();
+          await this.refreshCatalog(id, true);
+        }
         return;
       }
 
