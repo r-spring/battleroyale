@@ -26,18 +26,23 @@ The default clock runs for 90 seconds per round, over three rounds. **Match sett
 
 ## Choose the models
 
-In **Fighter roster**, select a provider and **Connect**. Repeat to mix providers. Each fighter has independent model, effort and strategy choices. **Save roster** remembers these choices in the workspace. Reconnect the relevant providers after reopening VS Code.
+1. In **Fighter roster → CLI accounts**, select **Find accounts**. This checks the four CLIs on the VS Code extension host and lists their models without starting a match. House bots can play integer puzzles offline without this step.
+2. Select **Sign in** beside any provider you want to add. Finish the provider’s sign-in in the terminal or browser. The roster refreshes when the login terminal closes. If a CLI is missing, put it on PATH on the extension host and restart VS Code.
+3. Select **Fill seats** for one model per connected provider, or choose each fighter’s model and effort yourself. Fill seats replaces house bots in order with the first listed model from each unused CLI. Review the picks before starting. Code challenges also need a judge. Choose a connected model or **I’ll judge**.
+4. **Save roster** remembers fighter choices in this workspace. After reopening VS Code, use **Find accounts** to reconnect. Older rosters using direct API or VS Code models need new model selections.
 
-| Connection | What it uses | Effort |
+| Provider | CLI on PATH | Sign-in choices |
 | --- | --- | --- |
-| OpenAI API | Responses API with `OPENAI_API_KEY` | Model-specific reasoning effort where supported |
-| Anthropic API | Messages API with `ANTHROPIC_API_KEY` | Levels from the model catalog |
-| VS Code | Chat providers registered with VS Code | Provider-managed |
-| House bot | A local search strategy for integer puzzles | Low, medium or high search depth in real time |
+| Claude | `claude` | Claude subscription or Anthropic Console for API billing |
+| Codex | `codex` | ChatGPT or OpenAI API key |
+| Grok | `grok` | Grok CLI login |
+| Antigravity | `agy` | Antigravity CLI login |
 
-Direct connections require Node.js 22 or later and the `with-secrets` launcher on PATH, with the named key in Windows Credential Manager. Use an API connection only if you intend to use that account's API billing. The extension lists models on demand. Listing a model does not guarantee that a particular request will succeed.
+Each CLI uses one active account. Signing in can change that account for other uses of the CLI. After an external account change, select **Refresh all** before playing. Keep the same account active throughout a match. The Codex key prompt is masked and passes the key directly to the Codex login command over standard input. Credentials stay under CLI management and are excluded from rosters and replays.
 
-Each AI fighter can use up to eight model requests per round by default. The cap applies independently to every seat. An AI code judge adds up to one request per round. Choosing **I’ll judge** adds none. The match can finish early when every fighter has run out of requests. Higher effort can leave fewer opportunities to act before the bell. A request in flight when time expires can still incur charges. Late results have no effect on the board.
+Each turn launches the selected CLI on the extension host in a new temporary directory. Grok reads a temporary prompt file. The other CLIs read standard input. The arena requests a text reply with host tool restrictions and passes submitted scripts to the guest. CLI settings, integrations and provider-side history still follow the installed CLI. Use trusted installations and keep secrets out of match data.
+
+Each AI fighter can make up to eight CLI requests per round by default. The cap applies independently to every seat. An AI code judge adds up to one request per round. Choosing **I’ll judge** adds none. CLI startup counts against the clock. Provider billing and internal requests can vary. A listed model may still decline a request or run out of quota. A request in flight when time expires can still incur charges. Late results have no effect on the board.
 
 ## What the players can do
 
@@ -66,6 +71,8 @@ Choose **I’ll judge** under **Code judge** to grade entries in Debrief. If a m
 - **Match settings → Prepare repository VM only** remains a separate staging workflow. It copies the committed tree, including any committed secrets, into a shared writable guest directory and waits for disposal without starting fighters.
 
 ## Development
+
+The optional account check in `test/cliAccounts.test.js` requires all four CLIs signed in and `BATTLE_ROYALE_CLI_CHECK=1`. It checks login status and model catalogs without submitting prompts.
 
 The focused VM checks in `test/race.test.js`, `test/bout.test.js` and `test/disposableVm.test.js` require Multipass, the extension's JavaScript output and explicit opt-in via `BATTLE_ROYALE_VM_TEST=1`. The race fixture uses two scripted model replies per AI seat and one autonomous house bot. It requires no API key.
 

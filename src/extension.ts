@@ -2,14 +2,16 @@
 // Hosts the arena UI, disposable VM lifecycle, model consent and replay storage.
 import * as crypto from "crypto";
 import * as fs from "fs";
+import { tmpdir } from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { currentHead, git, isGitRepo, repoTopLevel } from "./git";
 import { openLiveSeat, playGuestTurn, removeArenaVm, withDisposableVm } from "./disposableVm";
 import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutInput, type SourceEntry } from "./bout";
 import { ModelGateway } from "./modelGateway";
+import { CLIS, cliCommand, isProvider, runCli } from "./cliBridge";
 import { BattleRoyaleOrchestrator } from "./tournament";
-import type { ArenaSnapshot, MatchState } from "./types";
+import type { ArenaProvider, ArenaSnapshot, MatchState } from "./types";
 import { withoutActions } from "./liveView";
 import { VmStandbyPool } from "./vmPool";
 import { arenaHtml } from "./webviewHtml";
@@ -132,8 +134,7 @@ class BattleArenaController {
   private panel: vscode.WebviewPanel | undefined;
   private readonly gateway = new ModelGateway();
   private source?: SourceEntry;
-  private modelStatus = "House bots work offline. Connect a provider to list its models.";
-  private connecting = false;
+  private readonly loginTerminals = new Set<vscode.Terminal>();
   private advance?: () => void;
   private liveId?: string;
   private readonly outputChannels = new Map<string, vscode.OutputChannel>();
@@ -191,22 +192,51 @@ class BattleArenaController {
     }
   }
 
-  async refreshCatalog(provider: "vscode" | "openai" | "anthropic" = "vscode"): Promise<void> {
-    if (this.vmTask || this.connecting) return;
-    this.connecting = true;
-    this.modelStatus = `Finding ${provider === "vscode" ? "VS Code" : provider} models…`;
-    this.postSnapshot(true);
-    try {
-      if (provider === "vscode") await this.gateway.connect();
-      else await this.gateway.connectProvider(provider);
-      const count = this.gateway.catalog().length;
-      this.modelStatus = count ? `${count} connected models. API usage may be billed.` : "No models listed. Try another provider.";
-    } catch (err) {
-      this.modelStatus = provider !== "vscode" && err instanceof Error ? err.message : "Check access to your VS Code model provider.";
-    } finally {
-      this.connecting = false;
-      this.postSnapshot(true);
+  async refreshCatalog(provider?: ArenaProvider, signIn = false): Promise<void> {
+    if (this.vmTask) return;
+    const targets = this.gateway.accounts.filter(a => !provider || a.provider === provider);
+    await Promise.all(targets.map(a => this.gateway.refresh(a.provider, () => this.postSnapshot(true),
+      signIn ? () => this.login(a.provider) : undefined)));
+  }
+
+  private async login(provider: ArenaProvider): Promise<void> {
+    const { name, login } = CLIS[provider];
+    const args: string[] = [...login];
+    if (provider === "claude" || provider === "codex") {
+      const method = await vscode.window.showQuickPick(provider === "claude"
+        ? ["Claude subscription", "Anthropic Console · API billing"]
+        : ["ChatGPT subscription", "OpenAI API key · API billing"],
+        { title: `Sign in to ${name}`, placeHolder: "Changes the active account for this CLI" });
+      if (!method) return;
+      if (provider === "claude") args.push(method.startsWith("Anthropic") ? "--console" : "--claudeai");
+      else if (method.startsWith("OpenAI")) {
+        const key = await vscode.window.showInputBox({
+          title: "Sign in to Codex", prompt: "Codex will save this API key using its own credential storage.",
+          password: true, ignoreFocusOut: true,
+        });
+        if (!key?.trim()) return;
+        const result = await runCli("codex", ["login", "--with-api-key"], AbortSignal.timeout(30_000), key.trim() + "\n");
+        if (result.code !== 0) throw new Error("Codex sign-in failed.");
+        return;
+      }
     }
+    // An interactive, single-purpose terminal lets the CLI handle URLs and device codes.
+    const cmd = cliCommand(provider, args);
+    if (!cmd) throw new Error("CLI unavailable");
+    const terminal = vscode.window.createTerminal({
+      name: `Battle Royale · ${name} sign-in`, shellPath: cmd.file, shellArgs: cmd.verbatim ? cmd.args.join(" ") : cmd.args,
+      cwd: tmpdir(), env: cmd.env, strictEnv: true, isTransient: true,
+    });
+    this.loginTerminals.add(terminal);
+    await new Promise<void>(resolve => {
+      const listener = vscode.window.onDidCloseTerminal(closed => {
+        if (closed !== terminal) return;
+        listener.dispose();
+        this.loginTerminals.delete(terminal);
+        resolve();
+      });
+      terminal.show();
+    });
   }
 
   private async chooseSource(): Promise<void> {
@@ -323,8 +353,8 @@ class BattleArenaController {
       isGitRepo: this.isRepo,
       models: this.gateway.catalog(),
       sourceFile: this.source ? `${this.source.file} · ${this.source.commit.slice(0, 8)}` : undefined,
-      modelStatus: this.modelStatus,
-      connecting: this.connecting,
+      accounts: this.gateway.accounts,
+      connecting: this.gateway.connecting,
       settings: {
         aggressionTier: cfg.get("aggressionTier", "unhinged"),
         seconds: cfg.get("roundSeconds", 90),
@@ -370,7 +400,12 @@ class BattleArenaController {
       }
 
       if (type === "refreshCatalog") {
-        await this.refreshCatalog(msg.provider === "openai" || msg.provider === "anthropic" ? msg.provider : "vscode");
+        if (msg.provider === undefined || isProvider(msg.provider)) await this.refreshCatalog(msg.provider);
+        return;
+      }
+
+      if (type === "signIn" && isProvider(msg.provider)) {
+        await this.refreshCatalog(msg.provider, true);
         return;
       }
 
@@ -527,7 +562,7 @@ class BattleArenaController {
 
   private async launch(config: BoutInput, prepareOnly: boolean): Promise<void> {
     if (this.vmTask || this.context.workspaceState.get(this.leaseKey)) throw new Error("Close the current arena VM first.");
-    if (this.connecting) throw new Error("Wait for model discovery to finish.");
+    if (this.gateway.connecting) throw new Error("Finish CLI sign-in and model discovery first.");
     if (prepareOnly && !this.isRepo) throw new Error("Open a Git repository to prepare its VM.");
     const match = prepareOnly ? undefined : createBout(config, this.gateway.catalog(), this.source);
     const stop = new AbortController();
@@ -539,12 +574,12 @@ class BattleArenaController {
     const task = (async () => {
       if (match && requestBudget(match)) {
         const models = new Set([...match.config.roster.map(f => f.model), match.bout!.judgeId]);
-        const names = this.gateway.catalog().filter(m => models.has(m.id)).map(m => m.name).join(", ");
+        const names = this.gateway.catalog(true).filter(m => models.has(m.id)).map(m => m.name).join(", ");
         const file = match.config.baseCommit ? ` and ${match.bout!.fileName} at ${match.config.baseCommit.slice(0, 8)}` : "";
         const approved = await vscode.window.showInformationMessage(
-          `Allow up to ${requestBudget(match)} model requests this match?`,
+          `Allow up to ${requestBudget(match)} CLI requests this match?`,
           { modal: true, detail: `${names} will receive the task, examples, chat and entries${file}. ${match.bout!.seconds
-            ? "Fighters run unattended commands in isolated VM workspaces and receive their own command output. They can edit every public entry. " : ""}Provider usage may be billed.` },
+            ? "Fighters run unattended commands in isolated VM workspaces and receive their own command output. They can edit every public entry. " : ""}Each CLI uses its active account. Keep it signed in during play. Provider usage may be billed.` },
           "Start match",
         );
         if (approved !== "Start match") return;
@@ -646,6 +681,7 @@ class BattleArenaController {
 
   dispose(): void {
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
+    for (const terminal of this.loginTerminals) terminal.dispose();
     void this.vmPool.dispose();
     this.gateway.dispose();
     this.panel?.dispose();
@@ -680,6 +716,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       controller.showSetup();
     }),
     vscode.commands.registerCommand("battleRoyale.refreshCatalog", () => {
+      controller?.showSetup();
       void controller?.refreshCatalog();
     }),
     vscode.commands.registerCommand("battleRoyale.stopRound", () => {

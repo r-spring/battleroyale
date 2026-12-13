@@ -74,7 +74,7 @@
       {
         "command": "battleRoyale.refreshCatalog",
         "category": "Battle Royale",
-        "title": "Connect VS Code Models",
+        "title": "Refresh CLI Accounts and Models",
         "icon": "$(refresh)"
       },
       {

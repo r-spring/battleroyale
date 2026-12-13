@@ -128,17 +128,18 @@
             <h2>Fighter roster <span id="roster-count"></span></h2>
             <button type="button" id="add-fighter">+ Add fighter</button>
           </div>
-          <div class="model-strip">
-            <span id="catalog-chips" class="muted" role="status"></span>
-            <div class="cmp-connect">
-              <select id="connect-source" aria-label="Model provider">
-                <option value="openai">OpenAI API</option>
-                <option value="anthropic">Anthropic API</option>
-                <option value="vscode">VS Code</option>
-              </select>
-              <button type="button" id="refresh-catalog">Connect</button>
+          <section class="cli-accounts" aria-label="CLI accounts">
+            <div class="model-strip">
+              <strong>CLI accounts</strong>
+              <span id="catalog-chips" class="muted" role="status"></span>
+              <button type="button" id="refresh-catalog">Find accounts</button>
             </div>
-          </div>
+            <div id="cli-list"></div>
+            <div class="model-strip">
+              <span class="muted">Each CLI uses its active account. Sign-in also applies outside the arena.</span>
+              <button type="button" id="fill-seats" hidden>Fill seats</button>
+            </div>
+          </section>
           <div id="roster-list" class="roster-list"></div>
           <div class="composer-actions">
             <button type="button" id="save-defaults">Save roster</button>

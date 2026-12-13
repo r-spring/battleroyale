@@ -28,7 +28,8 @@
   const seconds = document.getElementById("round-seconds");
   const requestLimit = document.getElementById("request-limit");
   const liveClock = document.getElementById("live-clock");
-  const connectSource = document.getElementById("connect-source");
+  const cliList = document.getElementById("cli-list");
+  const fillSeats = document.getElementById("fill-seats");
   const judgeEffort = document.getElementById("judge-effort");
   const customTask = document.getElementById("custom-task");
   const saveAggression = document.getElementById("save-aggression");
@@ -153,7 +154,7 @@
     ["ruthless-generalist", "All-rounder"], ["chaos-saboteur", "Chaos saboteur"],
     ["fortress-engineer", "Fortress engineer"], ["speedrunner", "Speedrunner"], ["spy-counterintel", "Spy"],
   ];
-  let snapshot = { matches: [], models: [], arenaVm: {}, isGitRepo: false };
+  let snapshot = { matches: [], accounts: [], models: [], arenaVm: {}, isGitRepo: false };
   let rosterDraft = [
     { label: "Sir Plus", model: "local", persona: "speedrunner" },
     { label: "Bug Duchess", model: "local", persona: "chaos-saboteur" },
@@ -306,17 +307,64 @@
     return snapshot.models.map(m => [m.id, m.name]);
   }
 
+  function renderAccounts(busy) {
+    const accounts = snapshot.accounts || [];
+    const ready = accounts.filter(a => a.state === "ready").length;
+    const checked = accounts.some(a => a.state !== "unchecked");
+    catalogChips.textContent = checked ? `${ready} of 4 ready · ${snapshot.models.length} models` : "Already signed in? Find your models.";
+    refreshCatalogBtn.textContent = snapshot.connecting ? "Connecting…" : checked ? "Refresh all" : "Find accounts";
+    refreshCatalogBtn.disabled = busy || !!snapshot.connecting;
+    const key = JSON.stringify([accounts, busy]);
+    if (cliList.dataset.rendered === key) return;
+    cliList.dataset.rendered = key;
+    cliList.replaceChildren(...accounts.map(({ provider, name, state, detail }) => {
+      const row = document.createElement("div");
+      row.className = "cli-row";
+      row.dataset.provider = provider;
+      row.dataset.state = state;
+      const info = document.createElement("div");
+      const heading = document.createElement("strong");
+      heading.textContent = name;
+      const status = document.createElement("span");
+      status.className = "muted";
+      status.textContent = detail;
+      info.append(heading, status);
+      const action = document.createElement("button");
+      action.type = "button";
+      action.textContent = state === "ready" ? "Sign in again" : state === "missing" ? "Retry"
+        : state === "checking" ? "Checking…" : state === "signingIn" ? "Signing in…" : "Sign in";
+      action.setAttribute("aria-label", `${name} · ${action.textContent}`);
+      action.disabled = busy || state === "checking" || state === "signingIn";
+      action.addEventListener("click", () => vscode.postMessage({ type: state === "missing" ? "refreshCatalog" : "signIn", provider }));
+      row.append(info, action);
+      return row;
+    }));
+  }
+
+  // Leave explicit picks alone. Choose one listed model per unused CLI for open seats.
+  function suggestions() {
+    const used = new Set(rosterDraft.map(f => snapshot.models.find(m => m.id === f.model)?.provider));
+    const available = (snapshot.accounts || []).filter(a => a.state === "ready" && !used.has(a.provider))
+      .map(a => snapshot.models.find(m => m.provider === a.provider)).filter(Boolean);
+    return available.slice(0, rosterDraft.filter(f => f.model === "local").length);
+  }
+
   function updateBudget() {
+    const picks = suggestions();
+    fillSeats.hidden = !picks.length || !!snapshot.connecting || !!snapshot.arenaVm.busy;
+    fillSeats.textContent = `Fill ${picks.length} seat${picks.length === 1 ? "" : "s"}`;
+    fillSeats.title = "Replace house bots with " + picks.map(m => m.name).join(", ");
     const count = rosterDraft.filter(p => p.model !== "local").length;
     const calls = (count * Number(mode.value === "live" ? requestLimit.value : turns.value) + (challenge.value === "code" && judgeModelEl.value !== "manual" ? 1 : 0)) * Number(roundsCountEl.value);
-    const usage = calls ? `Up to ${calls} model requests` : "Offline · no model charges";
+    const usage = calls ? `Up to ${calls} CLI requests` : "Offline · no model charges";
     statusBanner.textContent = `${rosterDraft.length} fighters · ${usage}`;
     const code = challenge.value === "code";
     const unavailable = rosterDraft.some(p => p.model === "local" ? code : !snapshot.models.some(m => m.id === p.model));
     battleButton.disabled = !settingsInitialized || !!snapshot.connecting || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name || demoMatch);
     if (unavailable) statusBanner.textContent = code ? "Connect models and choose a model for every fighter." : "Reconnect models or switch to house bots.";
-    if (!unavailable && code && !judgeModelEl.value) statusBanner.textContent = "Choose a judge for this challenge.";
-    battleButton.disabled ||= unavailable || (code && !judgeModelEl.value);
+    const needsJudge = code && judgeModelEl.value !== "manual" && !snapshot.models.some(m => m.id === judgeModelEl.value);
+    if (!unavailable && needsJudge) statusBanner.textContent = "Choose a judge or reconnect the judge’s CLI.";
+    battleButton.disabled ||= unavailable || needsJudge;
   }
 
   function getFighterIcon(index, persona) {
@@ -382,12 +430,17 @@
     rosterList.lastElementChild?.querySelector("input")?.focus();
   }
 
+  function renderJudge(judge) {
+    const choices = [["", "Choose a judge"], ["manual", "I’ll judge · no model call"], ...modelOptions()];
+    if (judge && !choices.some(([id]) => id === judge)) choices.push([judge, "Reconnect judge"]);
+    selectOptions(judgeModelEl, choices, judge);
+    fillEffort(judgeEffort, judgeModelEl.value);
+  }
+
   function renderRoster() {
     const code = challenge.value === "code";
     const models = modelOptions();
-    const judge = judgeModelEl.value;
-    selectOptions(judgeModelEl, [["", "Choose a judge"], ["manual", "I’ll judge · no API call"], ...models], judge);
-    fillEffort(judgeEffort, judgeModelEl.value);
+    renderJudge(judgeModelEl.value);
     const seats = rosterDraft.map((f, idx) => {
       const card = document.createElement("article");
       card.className = "fighter-row";
@@ -1413,8 +1466,6 @@
 
   function renderAll() {
     applySettingsOnce();
-    catalogChips.textContent = snapshot.modelStatus || "Loading arena…";
-    refreshCatalogBtn.textContent = snapshot.connecting ? "Connecting…" : "Connect";
     updateRules();
     repoStatusBadge.textContent = snapshot.isGitRepo ? "Git ready" : "Standalone";
     const vm = snapshot.arenaVm;
@@ -1429,7 +1480,7 @@
     vmStatus.textContent = vm.message;
     document.getElementById("vm-strip").hidden = !vm.message;
     demoToggle.disabled = busy && !demoMatch;
-    refreshCatalogBtn.disabled = connectSource.disabled = busy || !!snapshot.connecting;
+    renderAccounts(busy);
     updateBudget();
     const match = currentMatch();
     if (viewedRound !== match?.config.id) {
@@ -1581,10 +1632,8 @@
     showPreset();
     battlePromptEl.value = config.userPrompt;
     examples.value = bout.cases.map(([x, y]) => `${x} → ${y}`).join("\n");
-    judgeModelEl.value = config.judge.mode === "manual" ? "manual" : bout.judgeId || "";
-    if (!judgeModelEl.value) judgeModelEl.value = "";
     judgeEffort.dataset.want = config.judge.effort || "";
-    fillEffort(judgeEffort, judgeModelEl.value);
+    renderJudge(config.judge.mode === "manual" ? "manual" : bout.judgeId || "");
     updateBudget();
     growPrompt();
     battleNote.hidden = true;
@@ -1721,7 +1770,16 @@
   });
   battleNo.addEventListener("click", closeBattleModal);
   demoToggle.addEventListener("click", toggleDemo);
-  refreshCatalogBtn.addEventListener("click", () => vscode.postMessage({ type: "refreshCatalog", provider: connectSource.value }));
+  refreshCatalogBtn.addEventListener("click", () => vscode.postMessage({ type: "refreshCatalog" }));
+  fillSeats.addEventListener("click", () => {
+    const picks = suggestions();
+    for (const seat of rosterDraft) {
+      if (seat.model !== "local" || !picks.length) continue;
+      seat.model = picks.shift().id;
+      seat.effort = "";
+    }
+    renderRoster();
+  });
   openSettingsBtn.addEventListener("click", () => vscode.postMessage({ type: "openSettings" }));
   gotoFoundryBtn.addEventListener("click", () => switchTab("foundry"));
   refreshFoundryBtn.addEventListener("click", requestPromptPreview);

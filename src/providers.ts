@@ -36,14 +36,6 @@ const STRIP_SESSION_ENV = new Set([
   "CLAUDECODE",
 ]);
 
-const STRIP_CLAUDE_ENV = new Set([
-  "CLAUDE_CONFIG_DIR",
-  "CLAUDECODE",
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-]);
-
 export function sanitizeChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...base };
   for (const k of Object.keys(out)) {
@@ -234,7 +226,7 @@ export function parseCodexModelsList(rawList: unknown[]): ProviderModelInfo[] {
   return [...visible, ...hidden];
 }
 
-async function discoverClaudeStatus(timeoutMs = 15_000): Promise<ProviderStatus> {
+export async function discoverClaudeStatus(timeoutMs = 15_000): Promise<ProviderStatus> {
   const binaryPath = findProgram("claude", process.env, process.platform, true);
   const accounts = discoverClaudeAccounts();
   const fallbackModels: ProviderModelInfo[] = Object.entries(CLAUDE_FALLBACK_IDS).map(([shortName, id]) => ({
@@ -249,13 +241,12 @@ async function discoverClaudeStatus(timeoutMs = 15_000): Promise<ProviderStatus>
 
   try {
     const models = await new Promise<ProviderModelInfo[]>((resolve, reject) => {
-      const env = { ...process.env };
-      for (const key of Object.keys(env)) {
-        if (STRIP_CLAUDE_ENV.has(key.toUpperCase())) delete env[key];
-      }
+      // Use the same CLI profile for login, discovery and requests.
+      const env = sanitizeChildEnv();
       const cmd = programCommand(
         "claude",
-        ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--no-session-persistence"],
+        ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode",
+          "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
         env,
       );
       const child = spawn(cmd.file, cmd.args, {
@@ -278,6 +269,7 @@ async function discoverClaudeStatus(timeoutMs = 15_000): Promise<ProviderStatus>
       const timer = setTimeout(() => finish(new Error("claude model discovery timed out")), timeoutMs);
       timer.unref?.();
       child.on("error", (e) => finish(e));
+      child.stdin.on("error", (e) => finish(e));
       child.on("exit", () => finish(new Error("claude exited before responding")));
       child.stderr.resume();
       reader.on("line", (line) => {
@@ -316,8 +308,8 @@ async function discoverClaudeStatus(timeoutMs = 15_000): Promise<ProviderStatus>
   }
 }
 
-async function discoverCodexStatus(timeoutMs = 15_000): Promise<ProviderStatus> {
-  const env = codexShellEnv(process.env);
+export async function discoverCodexStatus(timeoutMs = 15_000): Promise<ProviderStatus> {
+  const env = codexShellEnv(sanitizeChildEnv());
   const binaryPath = findProgram("codex", env, process.platform, true);
   const fallbackModels: ProviderModelInfo[] = [
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
@@ -367,6 +359,7 @@ async function discoverCodexStatus(timeoutMs = 15_000): Promise<ProviderStatus> 
       const timer = setTimeout(() => finish(new Error("codex app-server timed out")), timeoutMs);
       timer.unref?.();
       child.on("error", (e) => finish(e));
+      child.stdin.on("error", (e) => finish(e));
       child.on("exit", () => finish(new Error("codex exited before answering")));
       reader.on("line", (line) => {
         let msg: Record<string, unknown>;
@@ -405,10 +398,12 @@ async function discoverCodexStatus(timeoutMs = 15_000): Promise<ProviderStatus> 
           if (Array.isArray(resp.data)) all.push(...resp.data);
           const next = typeof resp.nextCursor === "string" && resp.nextCursor ? resp.nextCursor : undefined;
           if (!next) break;
+          if (page === 19) throw new Error("Incomplete Codex model list after 20 pages.");
           cursor = next;
         }
         const parsed = parseCodexModelsList(all);
-        finish(undefined, parsed.length ? parsed : fallbackModels);
+        if (!parsed.length) throw new Error("No Codex models returned.");
+        finish(undefined, parsed);
       })().catch((e) => finish(e instanceof Error ? e : new Error(String(e))));
     });
     return { provider: "codex", available: true, binaryPath, accounts: ["default"], models };

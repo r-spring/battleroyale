@@ -349,7 +349,17 @@ export interface BoutRules {
   message?: string;
 }
 
+export type ArenaProvider = Extract<ProviderId, "claude" | "codex" | "grok" | "antigravity">;
+
+export interface ArenaAccount {
+  provider: ArenaProvider;
+  name: string;
+  state: "unchecked" | "missing" | "checking" | "signingIn" | "signedOut" | "error" | "ready";
+  detail: string;
+}
+
 export interface ArenaModel {
+  provider?: ArenaProvider;
   id: string;
   name: string;
   efforts?: string[];
@@ -370,7 +380,7 @@ export interface BattleSettingsSnapshot {
 export interface ArenaSnapshot {
   models: ArenaModel[];
   sourceFile?: string;
-  modelStatus: string;
+  accounts: ArenaAccount[];
   connecting: boolean;
   arenaVm: { message: string; busy: boolean; name?: string; matchId?: string };
   workspaceRoot: string;

@@ -89,7 +89,8 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
     labels.add(label.toLowerCase());
     if (!Object.hasOwn(styles, p.persona)) throw new Error(`Choose a strategy for ${label}.`);
     if (p.model === "local" ? code : !modelIds.has(p.model)) throw new Error(`Choose a connected model for ${label}.`);
-    return { slotId: `fighter-${index + 1}`, provider: "custom", label, persona: p.persona, model: p.model, effort: effortFor(p.model, p.effort) };
+    return { slotId: `fighter-${index + 1}`, provider: models.find(m => m.id === p.model)?.provider ?? "custom",
+      label, persona: p.persona, model: p.model, effort: effortFor(p.model, p.effort) };
   });
   const manual = code && input.judgeId === "manual";
   if (code && !manual && !modelIds.has(input.judgeId || "")) throw new Error("Choose a judge for the code.");
@@ -113,7 +114,7 @@ export function createBout(input: BoutInput, models: ArenaModel[], source?: Sour
       roundResetMode: input.carryOver ? "carry-over" : "fresh-worktree",
       clearArena: false, announcerConfirm: !!input.announcerConfirm, autoAdvanceRounds: !!input.autoAdvanceRounds,
       baseBranch: "", baseCommit: code && source ? source.commit : "", roster,
-      judge: { mode: manual ? "manual" : code ? "ai" : "heuristic", provider: "custom",
+      judge: { mode: manual ? "manual" : code ? "ai" : "heuristic", provider: models.find(m => m.id === bout.judgeId)?.provider ?? "custom",
         model: manual ? "manual" : bout.judgeId || "examples", effort: bout.judgeId ? effortFor(bout.judgeId, input.judgeEffort) : "" },
     },
     bout, createdAt: Date.now(), status: "running", currentRound: 1, rounds: [],
