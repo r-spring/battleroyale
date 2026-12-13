@@ -136,7 +136,7 @@
     ["fortress-engineer", "Fortress engineer"], ["speedrunner", "Speedrunner"], ["spy-counterintel", "Spy"],
   ];
   let snapshot = { matches: [], models: [], arenaVm: {}, isGitRepo: false };
-  let rosterDraft = [
+  let revisionCache = { id: "", list: [] };  let rosterDraft = [
     { label: "Sir Plus", model: "local", persona: "speedrunner" },
     { label: "Bug Duchess", model: "local", persona: "chaos-saboteur" },
     { label: "Captain Cache", model: "local", persona: "fortress-engineer" },
@@ -218,6 +218,8 @@
     });
     if (tab === "foundry") requestPromptPreview();
     if (tab === "setup") growPrompt();
+    if (tab === "live") renderLiveArena(currentMatch());
+    if (tab === "debrief") renderDebrief(currentMatch());
   }
 
   function switchFeedTab(feed) {
@@ -421,6 +423,18 @@
 
     const px = progress => 48 + ((w - 96) * Math.max(0, Math.min(5, progress))) / 5;
     const py = stance => h / 2 - Math.max(-1, Math.min(1, stance)) * (h - 92) / 2;
+    if (radarBackdrop?.width !== w || radarBackdrop.height !== h) radarBackdrop = drawBackdrop(w, h, px);
+    ctx.drawImage(radarBackdrop, 0, 0);
+    drawFighters(ctx, w, h, px, py, fighters, playByPlay);
+  }
+
+  // The grid, gradient and axis labels never change for a canvas size.
+  let radarBackdrop;
+  function drawBackdrop(w, h, px) {
+    const backdrop = document.createElement("canvas");
+    backdrop.width = w;
+    backdrop.height = h;
+    const ctx = backdrop.getContext("2d");
     const sky = ctx.createLinearGradient(0, 0, 0, h);
     sky.addColorStop(0, "#241b2a");
     sky.addColorStop(.5, "#101624");
@@ -455,7 +469,17 @@
     ctx.fillText("↓  DEFEND", 16, h - 10);
     ctx.fillStyle = "#b8c3dd";
     ctx.fillText("PROGRESS  →", w - 92, h - 10);
+    return backdrop;
+  }
 
+  const portraits = new Map();
+  function portrait(index, persona) {
+    const key = `${index}:${persona}`;
+    if (!portraits.has(key)) portraits.set(key, createFighterIcon(index, persona));
+    return portraits.get(key);
+  }
+
+  function drawFighters(ctx, w, h, px, py, fighters, playByPlay) {
     const posMap = new Map();
     fighters.forEach((c) => {
       const x = px(c.milestones || 0);
@@ -532,7 +556,7 @@
         ctx.stroke();
       }
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(createFighterIcon(fighters.indexOf(c), c.persona), x - 13, y - 13, 26, 26);
+      ctx.drawImage(portrait(fighters.indexOf(c), c.persona), x - 13, y - 13, 26, 26);
       ctx.font = "bold 13px system-ui, sans-serif";
       ctx.textAlign = x > w - 155 ? "right" : "left";
       const caption = c.status === "disqualified" ? `${c.label} [DQ]` : c.label;
@@ -734,7 +758,6 @@
     const done = match?.rounds?.some(r => r.dossier || r.status === "stopped");
     stopRoundBtn.hidden = !live || !["between-rounds", "running"].includes(match.status);
     nextRoundBtn.hidden = !next;
-    debriefNextRoundBtn.hidden = !next;
     showResults.hidden = !done || standalone;
     const pending = match?.rounds.filter(r => r.dossier?.reviewReason).length;
     showResults.textContent = pending && !demoMatch ? `Grade rounds (${pending})` : "View results";
@@ -938,6 +961,8 @@
     const nextReview = completedRounds.find(r => r.dossier?.reviewReason);
     const chosen = key === debriefKey ? debriefRoundSelect.value : String((nextReview || completedRounds.at(-1))?.round);
     debriefKey = key;
+    debriefNextRoundBtn.hidden = !(match?.bout && snapshot.arenaVm.matchId === match.config.id
+      && match.status === "between-rounds" && !match.config.autoAdvanceRounds);
     selectOptions(debriefRoundSelect, completedRounds.map(r => [String(r.round), `Round ${r.round}${r.dossier?.reviewReason ? " · Needs grades" : ""}`]), chosen);
     rematch.hidden = standalone || !match?.bout || !completedRounds.length || !!(snapshot.arenaVm.busy || snapshot.arenaVm.name);
     mergeWinnerBtn.hidden = !completedRounds.length || !!match?.bout || !!demoMatch;
@@ -1204,8 +1229,9 @@
     );
 
     matchSelect.hidden = !list.length;
-    renderLiveArena(match);
-    renderDebrief(match);
+    // Hidden tabs are drawn when they are opened.
+    if (activeTab === "live") renderLiveArena(match);
+    if (activeTab === "debrief") renderDebrief(match);
     if (focusOnLaunch && vm.matchId && match?.config.id === vm.matchId) {
       focusOnLaunch = false;
       switchTab("live");
@@ -1268,6 +1294,16 @@
     (preparingOnly ? prepareButton : battleButton).focus();
   }
 
+  // Recordings and live posts leave out each fighter's actions. They are the
+  // round's play-by-play (newest first) for that fighter, oldest first.
+  function restoreActions(match) {
+    for (const round of match.rounds) {
+      const own = {};
+      for (let i = round.playByPlay.length - 1; i >= 0; i--) (own[round.playByPlay[i].slotId] ??= []).push(round.playByPlay[i]);
+      for (const f of Object.values(round.fighters)) f.actions ??= own[f.slotId] || [];
+    }
+  }
+
   // Both recording formats go through the live viewer. A portable replay
   // includes no provider hooks, extension API or remote resources.
   function toggleDemo() {
@@ -1287,11 +1323,7 @@
       battleNote.hidden = false;
       return;
     }
-    for (const round of tape.rounds) {
-      for (const f of Object.values(round.fighters)) {
-        f.actions ??= round.playByPlay.filter(e => e.slotId === f.slotId).reverse();
-      }
-    }
+    restoreActions(tape);
     demoMatch = tape;
     demoToggle.textContent = "Leave exhibition";
     if (standalone) {
@@ -1375,9 +1407,9 @@
   battleYes.addEventListener("click", () => { closeBattleModal(); sendLaunch(); });
   showResults.addEventListener("click", () => {
     const match = currentMatch();
+    renderDebrief(match);
     const pending = match.rounds.find(r => r.dossier?.reviewReason);
     debriefRoundSelect.value = String(pending?.round || cursor?.round || Number(debriefRoundSelect.value));
-    renderDebrief(match);
     switchTab("debrief");
   });
   openEntry.addEventListener("click", () => {
@@ -1512,6 +1544,21 @@
     }
     if (msg.type === "snapshot" && msg.snapshot) {
       const rosterChanged = !settingsInitialized || JSON.stringify(snapshot.models) !== JSON.stringify(msg.snapshot.models);
+      const live = msg.snapshot.activeMatch;
+      const delta = msg.revisions;
+      if (delta) {
+        if (delta.from === 0 || revisionCache.id !== delta.matchId) revisionCache = { id: delta.matchId, list: [] };
+        if (revisionCache.list.length !== delta.from) {
+          revisionCache = { id: "", list: [] };
+          vscode.postMessage({ type: "resync" });
+          return;
+        }
+        revisionCache.list.push(...delta.items);
+      }
+      if (live?.bout) {
+        if (revisionCache.id === live.config.id) live.bout.revisions = revisionCache.list;
+        restoreActions(live);
+      }
       snapshot = msg.snapshot;
       applySettingsOnce();
       if (rosterChanged) renderRoster();

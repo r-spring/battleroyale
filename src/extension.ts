@@ -10,6 +10,7 @@ import { createBout, fighterBrief, playBout, requestBudget, stopBout, type BoutI
 import { ModelGateway } from "./modelGateway";
 import { BattleRoyaleOrchestrator } from "./tournament";
 import type { ArenaSnapshot, MatchState } from "./types";
+import { LiveView } from "./liveView";
 import { arenaHtml } from "./webviewHtml";
 
 const CONFIG_SECTION = "battleRoyale";
@@ -116,7 +117,7 @@ class BattleArenaController {
   private advance?: () => void;
   private liveId?: string;
   private readonly outputChannels = new Map<string, vscode.OutputChannel>();
-  private lastPostedJson = "";
+  private readonly liveView = new LiveView();
   private snapshotTimer: NodeJS.Timeout | undefined;
   private isRepo = false;
   private vmTask?: Promise<void>;
@@ -207,10 +208,7 @@ class BattleArenaController {
     });
 
     panel.onDidDispose(() => {
-      if (this.panel === panel) {
-        this.panel = undefined;
-        this.lastPostedJson = "";
-      }
+      if (this.panel === panel) this.panel = undefined;
     });
 
     webview.onDidReceiveMessage((msg: Record<string, unknown>) => {
@@ -218,6 +216,7 @@ class BattleArenaController {
     });
 
     this.panel = panel;
+    this.liveView.reset();
     this.postSnapshot(true);
   }
 
@@ -276,16 +275,18 @@ class BattleArenaController {
       activeMatch,
     };
 
-    const json = JSON.stringify(snap);
-    if (!force && json === this.lastPostedJson) return;
-    this.lastPostedJson = json;
-    void this.panel.webview.postMessage({ type: "snapshot", snapshot: snap });
+    // Posts follow real changes only, so no full-size comparison is needed here.
+    const { match, revisions } = this.liveView.view(activeMatch);
+    snap.activeMatch = match;
+    void this.panel.webview.postMessage({ type: "snapshot", snapshot: snap, revisions });
   }
 
   private async handleMessage(msg: Record<string, unknown>): Promise<void> {
     const type = typeof msg.type === "string" ? msg.type : "";
     try {
-      if (type === "ready") {
+      if (type === "ready" || type === "resync") {
+        this.liveView.reset();
+        if (type === "resync") return this.postSnapshot(true);
         this.isRepo = !!vscode.workspace.workspaceFolders?.length && await isGitRepo(this.workspaceRoot);
         this.postSnapshot(true);
         return;

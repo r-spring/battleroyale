@@ -111,6 +111,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   private readonly matches = new Map<string, MatchState>();
   private activeMatchId: string | undefined;
   private activeRuntime: ActiveRoundRuntime | undefined;
+  private readonly pendingWrites = new Map<string, NodeJS.Timeout>();
 
   constructor(
     private readonly workspaceRoot: string,
@@ -182,18 +183,39 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   }
 
   // Only data is archived. VM submissions never become executable files in the workspace.
+  // A live round publishes many times a second, so its archive is written at most
+  // once a second. Every other state, including stops and verdicts, is written at once.
   recordBout(match: MatchState): void {
     if (!match.bout || !this.boutStorage || !/^br-[a-f0-9-]{36}$/.test(match.config.id)) {
       throw new Error("Missing arena archive location or invalid match identity.");
     }
-    const dir = path.join(this.boutStorage, match.config.id);
+    if (!this.matches.has(match.config.id)) this.activeMatchId = match.config.id;
+    this.matches.set(match.config.id, match);
+    if (match.status !== "running" || match.rounds.at(-1)?.status !== "running") this.writeBout(match);
+    else if (!this.pendingWrites.has(match.config.id)) {
+      const timer = setTimeout(() => this.writeBout(match), 1000);
+      timer.unref?.();
+      this.pendingWrites.set(match.config.id, timer);
+    }
+    this.emitChange();
+  }
+
+  private writeBout(match: MatchState): void {
+    clearTimeout(this.pendingWrites.get(match.config.id));
+    this.pendingWrites.delete(match.config.id);
+    const dir = path.join(this.boutStorage!, match.config.id);
     fs.mkdirSync(dir, { recursive: true });
     const staging = path.join(dir, "match.tmp");
     fs.writeFileSync(staging, JSON.stringify(match), { mode: 0o600 });
     fs.renameSync(staging, path.join(dir, "match.json"));
-    if (!this.matches.has(match.config.id)) this.activeMatchId = match.config.id;
-    this.matches.set(match.config.id, match);
-    this.emitChange();
+  }
+
+  /** Writes any archive still waiting on its one-second window. */
+  flush(): void {
+    for (const id of [...this.pendingWrites.keys()]) {
+      const match = this.matches.get(id);
+      if (match) this.writeBout(match);
+    }
   }
 
   private emitChange(): void {
@@ -1017,6 +1039,7 @@ export class BattleRoyaleOrchestrator extends EventEmitter {
   }
 
   async dispose(): Promise<void> {
+    this.flush();
     await this.stopActiveRound();
   }
 }
