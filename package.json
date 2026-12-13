@@ -4,7 +4,7 @@
   "description": "Race independent agents in a disposable VM. Pick models, effort and aggression, then watch and replay the competition.",
   "publisher": "r-spring",
   "repository": {"type": "git", "url": "https://github.com/r-spring/battleroyale.git"},
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "GPL-3.0-or-later",
   "icon": "media/icon.png",
   "galleryBanner": {
