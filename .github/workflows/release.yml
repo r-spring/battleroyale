@@ -1,0 +1,28 @@
+name: Release
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run package
+      - name: Check packaged roster and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          cd dist
+          file="battle-royale-$version.vsix"
+          unzip -p "$file" extension/media/arena.html > roster.html
+          grep -F 'id="add-account"' roster.html
+          grep -F 'Find accounts' roster.html
+          unzip -t "$file" extension/out/modelGateway.js
+          sha256sum "$file" > SHA256SUMS
+          gh release create "v$version" "$file" SHA256SUMS --target "$GITHUB_SHA" --title "Battle Royale $version" --generate-notes
