@@ -1,0 +1,16 @@
+#!/bin/bash
+# Proves and tests every crate, then makes the add-on's folder, dist/, from the proved programs. Usage: tools/build
+set -euo pipefail
+cd "$(dirname "$0")/.."
+crates=(br_*/); tools/prove "${crates[@]%/}"
+new=$(mktemp -d); trap 'rm -rf -- "${new:?}"' EXIT
+mkdir -p "$new"/{got,dist/bin/linux-x64,dist/licenses}
+tools/fetch "$new/got" br_addon br_guest
+install -m 755 "$new/got/br_addon" "$new/dist/bin/linux-x64/"
+tools/image "$new/got/br_guest" "$new/dist/guest.cpio"
+cp -r ui manifest.json README.md ../LICENSE "$new/dist/"
+cp "$new"/got/{LICENSE,NOTICE}.rattle "$new/dist/licenses/"
+version=$(sed -n 's/^const VERSION: &str = "\(.*\)";/\1/p' br_addon/src/main.rt)
+grep -qF "\"version\": \"$version\"" manifest.json || { echo "manifest.json and br_addon have different versions" >&2; exit 1; }
+rm -rf dist; mv "$new/dist" dist
+(cd dist && find . -type f | LC_ALL=C sort | xargs -d '\n' sha256sum)

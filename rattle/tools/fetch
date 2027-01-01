@@ -1,0 +1,21 @@
+#!/bin/bash
+# Copies proved programs, and Rattle's license, out of the volume that tools/prove fills. Usage: tools/fetch FOLDER PROGRAM..
+# It refuses programs that were proved from other sources than the ones here, and checks each copy's sha256.
+# tools/prove unpacks the sources afresh each time, so a program that is older than they are wasn't proved from them.
+set -euo pipefail
+[ $# -gt 1 ] || { echo "usage: tools/fetch FOLDER PROGRAM.." >&2; exit 2; }
+folder=$(realpath "$1"); shift
+cd "$(dirname "$0")/.."
+for p; do [[ $p =~ ^br_[a-z0-9_]+$ ]] || { echo "bad name $p" >&2; exit 2; }; done
+sum='find br_* -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum'
+ours=$(bash -c "$sum")
+# The builder removes an old program before it proves a new one, so a new one that is there passed.
+job="set -euo pipefail; exec 5< /work/.br-lock; flock 5; cd /work/core
+theirs=\$($sum); [ \"\$theirs\" = '$ours' ] || { echo 'The sources here were not the last ones proved. Run tools/prove for all crates.' >&2; exit 1; }
+for p in $*; do [ -n \"\$(find out/bin/\$p -newermc \$p/CRATE.txt)\" ] || { echo \"The last tools/prove didn't prove \$p. Run it for all crates.\" >&2; exit 1; }; done
+mkdir /tmp/out; cp $(printf 'out/bin/%s ' "$@") /tmp/out
+cp /work/home/.cache/vizmancer/rattle-src-*/rattle/LICENSE /tmp/out/LICENSE.rattle; cp /work/home/.cache/vizmancer/rattle-src-*/rattle/NOTICE /tmp/out/NOTICE.rattle
+cd /tmp/out; sha256sum * > SHA256SUMS; tar -cz * | base64 -w0"
+echo "$job" | ${BR_REMOTE:-tools/remote} "docker run --rm -i --network none --memory 1g -v rattle-prover:/work:ro rust:1.89 bash -s" \
+  | base64 -d | tar -xz -C "$folder"
+cd "$folder"; sha256sum --check --quiet SHA256SUMS; cat SHA256SUMS
