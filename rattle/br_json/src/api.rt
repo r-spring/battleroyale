@@ -1,0 +1,18 @@
+#![dialect(Rust)]
+// RFC 8259 JSON. Keeps object key order (Vec of pairs, insertion order, duplicates kept).
+// Errors: Fail from crate root convention; codes: 1 syntax, 2 depth limit, 3 type mismatch, 4 index/key missing.
+
+pub enum Value {
+    Null,
+    Bool(bool),
+    // number kept as source text (exact) plus f64 approximation
+    Num { text: String, f: f64 },
+    Str(String),
+    Arr(Vec<Value>),
+    Obj(Vec<(String, Value)>),
+}
+
+#[derive(Drop)]
+pub struct Fail { pub code: i32, pub msg: String }
+
+pub const MAX_DEPTH: usize = 512;

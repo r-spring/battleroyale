@@ -1,0 +1,215 @@
+#![dialect(Rust)]
+// UNCHECKED: no compiler run, no proofs
+//
+// Unproved contracts:
+// - write(v) is valid RFC 8259 JSON.
+// - parse(write(parse(x))) equals parse(x).
+// - write and write_pretty keep object key order and duplicate keys.
+// - num_from_f64 / num_from_i64 text parses back to the same number.
+// - write never panics for any Value. Recursion depth is not bounded here:
+//   a Value built deeper than MAX_DEPTH can overflow the stack.
+
+use crate::api::{Fail, Value};
+
+pub fn write(v: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_compact(v, &mut out);
+    out
+}
+
+pub fn write_pretty(v: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_indented(v, 0, &mut out);
+    out
+}
+
+fn write_compact(v: &Value, out: &mut Vec<u8>) {
+    match v {
+        Value::Arr(items) => {
+            out.push(b'[');
+            let mut i = 0;
+            while i < items.len() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                write_compact(&items[i], out);
+                i += 1;
+            }
+            out.push(b']');
+        }
+        Value::Obj(pairs) => {
+            out.push(b'{');
+            let mut i = 0;
+            while i < pairs.len() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                write_string(pairs[i].0.as_bytes(), out);
+                out.push(b':');
+                write_compact(&pairs[i].1, out);
+                i += 1;
+            }
+            out.push(b'}');
+        }
+        _ => write_scalar(v, out),
+    }
+}
+
+// `depth` is the indent level of the line on which `v` starts.
+fn write_indented(v: &Value, depth: usize, out: &mut Vec<u8>) {
+    match v {
+        Value::Arr(items) => {
+            out.push(b'[');
+            let mut i = 0;
+            while i < items.len() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                new_line(depth + 1, out);
+                write_indented(&items[i], depth + 1, out);
+                i += 1;
+            }
+            if items.len() > 0 {
+                new_line(depth, out);
+            }
+            out.push(b']');
+        }
+        Value::Obj(pairs) => {
+            out.push(b'{');
+            let mut i = 0;
+            while i < pairs.len() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                new_line(depth + 1, out);
+                write_string(pairs[i].0.as_bytes(), out);
+                out.push(b':');
+                out.push(b' ');
+                write_indented(&pairs[i].1, depth + 1, out);
+                i += 1;
+            }
+            if pairs.len() > 0 {
+                new_line(depth, out);
+            }
+            out.push(b'}');
+        }
+        _ => write_scalar(v, out),
+    }
+}
+
+fn new_line(depth: usize, out: &mut Vec<u8>) {
+    out.push(b'\n');
+    let mut i = 0;
+    while i < depth {
+        out.push(b' ');
+        out.push(b' ');
+        i += 1;
+    }
+}
+
+// Arrays and objects are handled by the callers.
+fn write_scalar(v: &Value, out: &mut Vec<u8>) {
+    match v {
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(b) => {
+            if *b {
+                out.extend_from_slice(b"true");
+            } else {
+                out.extend_from_slice(b"false");
+            }
+        }
+        Value::Num { text, f: _ } => out.extend_from_slice(text.as_bytes()),
+        Value::Str(s) => write_string(s.as_bytes(), out),
+        Value::Arr(_) => {}
+        Value::Obj(_) => {}
+    }
+}
+
+// `s` is UTF-8. Bytes from 0x80 up are copied unchanged.
+fn write_string(s: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        if c == b'"' {
+            out.extend_from_slice(b"\\\"");
+        } else if c == b'\\' {
+            out.extend_from_slice(b"\\\\");
+        } else if c == b'\n' {
+            out.extend_from_slice(b"\\n");
+        } else if c == b'\r' {
+            out.extend_from_slice(b"\\r");
+        } else if c == b'\t' {
+            out.extend_from_slice(b"\\t");
+        } else if c == 0x08 {
+            out.extend_from_slice(b"\\b");
+        } else if c == 0x0c {
+            out.extend_from_slice(b"\\f");
+        } else if c < 0x20 {
+            out.extend_from_slice(b"\\u00");
+            out.push(hex_digit(c / 16));
+            out.push(hex_digit(c % 16));
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out.push(b'"');
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10 {
+        b'0' + n
+    } else {
+        b'a' + (n - 10)
+    }
+}
+
+// ---- Builders
+
+pub fn obj_new() -> Value {
+    Value::Obj(Vec::new())
+}
+
+pub fn obj_push(v: &mut Value, key: String, item: Value) -> Result<(), Fail> {
+    match v {
+        Value::Obj(pairs) => {
+            pairs.push((key, item));
+            Ok(())
+        }
+        _ => Err(Fail { code: 3, msg: String::from("not an object") }),
+    }
+}
+
+pub fn arr_new() -> Value {
+    Value::Arr(Vec::new())
+}
+
+pub fn arr_push(v: &mut Value, item: Value) -> Result<(), Fail> {
+    match v {
+        Value::Arr(items) => {
+            items.push(item);
+            Ok(())
+        }
+        _ => Err(Fail { code: 3, msg: String::from("not an array") }),
+    }
+}
+
+// The text is std's Display for f64: the shortest digits that round-trip,
+// with no exponent, so it is valid JSON for every finite x.
+pub fn num_from_f64(x: f64) -> Result<Value, Fail> {
+    if x.is_finite() {
+        Ok(Value::Num { text: x.to_string(), f: x })
+    } else {
+        Err(Fail { code: 3, msg: String::from("NaN or infinity") })
+    }
+}
+
+// `text` is exact; `f` is rounded when |x| > 2^53.
+pub fn num_from_i64(x: i64) -> Value {
+    Value::Num { text: x.to_string(), f: x as f64 }
+}
+
+pub fn str_new(s: String) -> Value {
+    Value::Str(s)
+}

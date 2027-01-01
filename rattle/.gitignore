@@ -1,0 +1,7 @@
+/tools/remote
+/tools/on-*
+/tools/LOCAL.md
+/dist/
+/out/
+__pycache__/
+*.cpio

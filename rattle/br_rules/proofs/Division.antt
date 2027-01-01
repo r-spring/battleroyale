@@ -1,0 +1,52 @@
+-- `floor_div` and `floor_mod` divide as `//` and `%` do in Python: the two fit together, and the
+-- remainder is less than the divisor and has its sign.
+from RattleGenerated.Prelude use ThisTarget
+mod Division ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.br_rules.specs.Formula use floor_div, floor_mod
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Nat use div-add-mod, mod-lt, mul-suc
+from std.Path use ap, refl, ◌≡◌
+
+-- The cases by sign, with the quotient and the remainder as variables.
+rounds_down : (m n q r : ℕ) → r < n → n * q + r ≡ m
+    → negative (n * suc q) +ℤ pos (n - suc r) ≡ negsuc m
+rounds_down m n q r below is = grind (integers, mul-suc n q)
+
+signs_differ : (m n q r : ℕ) → r < suc n → suc n * q + r ≡ m
+    → negsuc n *ℤ negsuc q +ℤ negative (suc n - suc r) ≡ pos (suc m)
+signs_differ m n q r below is = grind (integers, mul-suc (suc n) q)
+
+both_negative : (m n q r : ℕ) → suc n * q + r ≡ suc m
+    → negative (suc n * q) +ℤ negative r ≡ negsuc m
+both_negative m n q r is = grind integers
+
+no_dividend : (n q r : ℕ) → n * q + r ≡ 0 → negative (n * q) +ℤ negative r ≡ pos 0
+no_dividend n q r is = grind integers
+
+positive : (n : ℕ) → ¬ pos n ≡ pos 0 → 0 < n
+positive zero not = absurd (not refl)
+positive (suc _) _ = omega
+
+pub fits : (a b : ℤ) → ¬ b ≡ pos 0 → b *ℤ floor_div a b +ℤ floor_mod a b ≡ a
+fits (pos m) (pos n) _ = ap pos (div-add-mod m n)
+fits (negsuc m) (pos n) not =
+    rounds_down m n (m / n) (m % n) (mod-lt m (positive n not)) (div-add-mod m n)
+fits (pos zero) (negsuc n) _ = no_dividend (suc n) (0 / suc n) (0 % suc n) (div-add-mod 0 (suc n))
+fits (pos (suc m)) (negsuc n) _ =
+    signs_differ m n (m / suc n) (m % suc n) (mod-lt m omega) (div-add-mod m (suc n))
+fits (negsuc m) (negsuc n) _ =
+    both_negative m n (suc m / suc n) (suc m % suc n) (div-add-mod (suc m) (suc n))
+
+pub below_positive :
+    (a : ℤ) (n : ℕ) → 0 < n → (pos 0 ≤ℤ floor_mod a (pos n)) × (floor_mod a (pos n) <ℤ pos n)
+below_positive (pos m) n more = grind (integers, mod-lt m more)
+below_positive (negsuc m) n more = grind (integers, mod-lt m more)
+
+pub above_negative :
+    (a : ℤ) (n : ℕ) → (negsuc n <ℤ floor_mod a (negsuc n)) × (floor_mod a (negsuc n) ≤ℤ pos 0)
+above_negative (pos zero) n = grind integers
+above_negative (pos (suc m)) n = grind (integers, mod-lt m {m = suc n} omega)
+above_negative (negsuc m) n = grind (integers, mod-lt (suc m) {m = suc n} omega)

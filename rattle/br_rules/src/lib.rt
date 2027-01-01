@@ -1,0 +1,8 @@
+//! Battle Royale's rules, with no IO. Each `ensures` is stated with the definitions of `specs/`.
+#![total]
+#![targets("x86_64-linux")]
+
+pub mod formula;
+pub mod parse;
+pub mod scoring;
+pub mod turn;

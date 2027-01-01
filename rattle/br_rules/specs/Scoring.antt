@@ -1,0 +1,32 @@
+-- `pointsFor` in the TypeScript, for a formula match.
+
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.br_rules.types use scoring-Counts as Counts, scoring-Points as Points
+from native.Bool use eqb
+from std.Bool use cond, not, ◌&&◌, ◌||◌
+
+-- 50 * passed / cases to the nearest, and a half up. It is at most 50, since `passed ≤ cases`.
+abbrev pub quality : Counts → ℕ
+quality c = min ((100 * c.passed + c.cases) / (2 * c.cases)) 50
+
+abbrev pub defense : Counts → ℕ
+defense c = min (12 + 4 * c.blocks + 3 * c.repairs - min (3 * c.hits_taken) 12) 20
+
+abbrev pub offense : Counts → ℕ
+offense c = min (7 * c.hits_landed + 2 * c.copies) 20
+
+abbrev pub adaptation : Counts → ℕ
+adaptation c =
+    min (5 * c.repairs + 3 * c.blocks + cond (not c.first_round && eqb c.hits_taken 0) 2 0) 10
+
+abbrev pub points : Counts → Points
+points c =
+    cond (not c.entered || eqb c.passed 0 || eqb c.cases 0)
+      (record { quality = 0; defense = 0; offense = 0; adaptation = 0; total = 0 })
+      (record {
+        quality = quality c;
+        defense = defense c;
+        offense = offense c;
+        adaptation = adaptation c;
+        total = quality c + defense c + offense c + adaptation c;
+      })

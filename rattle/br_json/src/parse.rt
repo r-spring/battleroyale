@@ -1,0 +1,305 @@
+// UNCHECKED: no compiler run, no proofs
+//
+// RFC 8259 parser. Contracts NOT proved:
+//   - Ok(v) => encode(v) re-parses to an equal Value (round trip)
+//   - no panic for any input
+//   - depth > MAX_DEPTH => Err code 2
+//   - termination (recursion is bounded by MAX_DEPTH; every loop advances)
+//
+// Numbers: `text` is the exact source; `f` comes from std's `f64` parser, which
+// documents nearest-even rounding. A number too large for a finite f64 (e.g.
+// 1e400) is rejected with code 1 (RFC 8259 section 6 allows range limits).
+// A leading byte order mark is rejected.
+#![dialect(Rust)]
+
+use crate::api::{Fail, Value, MAX_DEPTH};
+
+const SYNTAX: i32 = 1;
+const TOO_DEEP: i32 = 2;
+
+pub fn parse(b: &[u8]) -> Result<Value, Fail> {
+    if std::str::from_utf8(b).is_err() {
+        return Err(syntax("invalid UTF-8"));
+    }
+    let mut pos: usize = 0;
+    skip_ws(b, &mut pos);
+    let v = value(b, &mut pos, 0)?;
+    skip_ws(b, &mut pos);
+    if pos < b.len() {
+        return Err(syntax("trailing data"));
+    }
+    Ok(v)
+}
+
+fn syntax(msg: &str) -> Fail {
+    Fail { code: SYNTAX, msg: String::from(msg) }
+}
+
+fn skip_ws(b: &[u8], pos: &mut usize) {
+    while *pos < b.len() {
+        let c = b[*pos];
+        if c != b' ' && c != b'\t' && c != b'\n' && c != b'\r' {
+            return;
+        }
+        *pos += 1;
+    }
+}
+
+// Consumes `c` if it is the next byte.
+fn eat(b: &[u8], pos: &mut usize, c: u8) -> bool {
+    if *pos < b.len() && b[*pos] == c {
+        *pos += 1;
+        true
+    } else {
+        false
+    }
+}
+
+fn literal(b: &[u8], pos: &mut usize, word: &[u8]) -> Result<(), Fail> {
+    let mut i: usize = 0;
+    while i < word.len() {
+        if !eat(b, pos, word[i]) {
+            return Err(syntax("bad literal"));
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+// `depth` counts the arrays and objects that enclose this value.
+fn value(b: &[u8], pos: &mut usize, depth: usize) -> Result<Value, Fail> {
+    if *pos >= b.len() {
+        return Err(syntax("unexpected end"));
+    }
+    match b[*pos] {
+        b'n' => {
+            literal(b, pos, b"null")?;
+            Ok(Value::Null)
+        }
+        b't' => {
+            literal(b, pos, b"true")?;
+            Ok(Value::Bool(true))
+        }
+        b'f' => {
+            literal(b, pos, b"false")?;
+            Ok(Value::Bool(false))
+        }
+        b'"' => {
+            let s = string(b, pos)?;
+            Ok(Value::Str(s))
+        }
+        b'[' => array(b, pos, depth),
+        b'{' => object(b, pos, depth),
+        b'-' | b'0'..=b'9' => number(b, pos),
+        _ => Err(syntax("unexpected byte")),
+    }
+}
+
+// Called with b[*pos] == '['.
+fn array(b: &[u8], pos: &mut usize, depth: usize) -> Result<Value, Fail> {
+    if depth >= MAX_DEPTH {
+        return Err(Fail { code: TOO_DEEP, msg: String::from("too deep") });
+    }
+    *pos += 1;
+    let mut items: Vec<Value> = Vec::new();
+    skip_ws(b, pos);
+    if eat(b, pos, b']') {
+        return Ok(Value::Arr(items));
+    }
+    loop {
+        skip_ws(b, pos);
+        let item = value(b, pos, depth + 1)?;
+        items.push(item);
+        skip_ws(b, pos);
+        if eat(b, pos, b']') {
+            return Ok(Value::Arr(items));
+        }
+        if !eat(b, pos, b',') {
+            return Err(syntax("expected , or ]"));
+        }
+    }
+}
+
+// Called with b[*pos] == '{'.
+fn object(b: &[u8], pos: &mut usize, depth: usize) -> Result<Value, Fail> {
+    if depth >= MAX_DEPTH {
+        return Err(Fail { code: TOO_DEEP, msg: String::from("too deep") });
+    }
+    *pos += 1;
+    let mut pairs: Vec<(String, Value)> = Vec::new();
+    skip_ws(b, pos);
+    if eat(b, pos, b'}') {
+        return Ok(Value::Obj(pairs));
+    }
+    loop {
+        skip_ws(b, pos);
+        if *pos >= b.len() || b[*pos] != b'"' {
+            return Err(syntax("expected key"));
+        }
+        let key = string(b, pos)?;
+        skip_ws(b, pos);
+        if !eat(b, pos, b':') {
+            return Err(syntax("expected :"));
+        }
+        skip_ws(b, pos);
+        let item = value(b, pos, depth + 1)?;
+        pairs.push((key, item));
+        skip_ws(b, pos);
+        if eat(b, pos, b'}') {
+            return Ok(Value::Obj(pairs));
+        }
+        if !eat(b, pos, b',') {
+            return Err(syntax("expected , or }"));
+        }
+    }
+}
+
+// Consumes a run of ASCII digits and returns how many there were.
+fn digits(b: &[u8], pos: &mut usize) -> usize {
+    let mut n: usize = 0;
+    while *pos < b.len() && b[*pos] >= b'0' && b[*pos] <= b'9' {
+        *pos += 1;
+        n += 1;
+    }
+    n
+}
+
+fn number(b: &[u8], pos: &mut usize) -> Result<Value, Fail> {
+    let start = *pos;
+    eat(b, pos, b'-');
+    // A leading 0 stands alone, so "01" leaves "1" behind and the caller rejects it.
+    if !eat(b, pos, b'0') && digits(b, pos) == 0 {
+        return Err(syntax("expected digit"));
+    }
+    if eat(b, pos, b'.') && digits(b, pos) == 0 {
+        return Err(syntax("expected fraction digit"));
+    }
+    if eat(b, pos, b'e') || eat(b, pos, b'E') {
+        if !eat(b, pos, b'+') {
+            eat(b, pos, b'-');
+        }
+        if digits(b, pos) == 0 {
+            return Err(syntax("expected exponent digit"));
+        }
+    }
+    let s = match std::str::from_utf8(&b[start..*pos]) {
+        Ok(s) => s,
+        Err(_) => return Err(syntax("invalid number")),
+    };
+    let f: f64 = match s.parse::<f64>() {
+        Ok(f) => f,
+        Err(_) => return Err(syntax("invalid number")),
+    };
+    if !f.is_finite() {
+        return Err(syntax("number out of range"));
+    }
+    Ok(Value::Num { text: String::from(s), f })
+}
+
+// Called with b[*pos] == '"'.
+fn string(b: &[u8], pos: &mut usize) -> Result<String, Fail> {
+    *pos += 1;
+    let mut out: Vec<u8> = Vec::new();
+    while *pos < b.len() {
+        let c = b[*pos];
+        *pos += 1;
+        if c == b'"' {
+            return match String::from_utf8(out) {
+                Ok(s) => Ok(s),
+                Err(_) => Err(syntax("invalid UTF-8")),
+            };
+        }
+        if c < 0x20 {
+            return Err(syntax("control character in string"));
+        }
+        if c == b'\\' {
+            escape(b, pos, &mut out)?;
+        } else {
+            out.push(c);
+        }
+    }
+    Err(syntax("unterminated string"))
+}
+
+// Called just after a backslash.
+fn escape(b: &[u8], pos: &mut usize, out: &mut Vec<u8>) -> Result<(), Fail> {
+    if *pos >= b.len() {
+        return Err(syntax("unterminated escape"));
+    }
+    let c = b[*pos];
+    *pos += 1;
+    match c {
+        b'"' | b'\\' | b'/' => out.push(c),
+        b'b' => out.push(0x08),
+        b'f' => out.push(0x0c),
+        b'n' => out.push(b'\n'),
+        b'r' => out.push(b'\r'),
+        b't' => out.push(b'\t'),
+        b'u' => {
+            let cp = code_point(b, pos)?;
+            push_utf8(out, cp);
+        }
+        _ => return Err(syntax("bad escape")),
+    }
+    Ok(())
+}
+
+// Reads what follows "\u", joining a surrogate pair.
+fn code_point(b: &[u8], pos: &mut usize) -> Result<u32, Fail> {
+    let hi = hex4(b, pos)?;
+    if hi >= 0xdc00 && hi <= 0xdfff {
+        return Err(syntax("unpaired surrogate"));
+    }
+    if hi < 0xd800 || hi > 0xdbff {
+        return Ok(hi);
+    }
+    if !eat(b, pos, b'\\') || !eat(b, pos, b'u') {
+        return Err(syntax("unpaired surrogate"));
+    }
+    let lo = hex4(b, pos)?;
+    if lo < 0xdc00 || lo > 0xdfff {
+        return Err(syntax("unpaired surrogate"));
+    }
+    Ok(0x10000 + (hi - 0xd800) * 0x400 + (lo - 0xdc00))
+}
+
+fn hex4(b: &[u8], pos: &mut usize) -> Result<u32, Fail> {
+    let mut v: u32 = 0;
+    let mut i: usize = 0;
+    while i < 4 {
+        if *pos >= b.len() {
+            return Err(syntax("short \\u escape"));
+        }
+        let c = b[*pos];
+        let d: u8 = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => return Err(syntax("bad hex digit")),
+        };
+        v = v * 16 + d as u32;
+        *pos += 1;
+        i += 1;
+    }
+    Ok(v)
+}
+
+// `cp` is a scalar value, at most 0x10ffff.
+fn push_utf8(out: &mut Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push(cp as u8);
+    } else if cp < 0x800 {
+        out.push((0xc0 + cp / 0x40) as u8);
+        out.push((0x80 + cp % 0x40) as u8);
+    } else if cp < 0x10000 {
+        out.push((0xe0 + cp / 0x1000) as u8);
+        out.push((0x80 + cp / 0x40 % 0x40) as u8);
+        out.push((0x80 + cp % 0x40) as u8);
+    } else {
+        // The remainder keeps the casts in range without a precondition.
+        out.push((0xf0 + cp / 0x40000 % 8) as u8);
+        out.push((0x80 + cp / 0x1000 % 0x40) as u8);
+        out.push((0x80 + cp / 0x40 % 0x40) as u8);
+        out.push((0x80 + cp % 0x40) as u8);
+    }
+}

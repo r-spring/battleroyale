@@ -1,0 +1,497 @@
+//! Expected values come from the Python and TypeScript that this crate replaces: `vm/bout.py` and
+//! `src/scoring.ts`. `src/parse.rt` says where its grammar is narrower than Python's.
+#![dialect(Rust)]
+
+use br_rules::formula::{grade, value};
+use br_rules::parse::{grade_text, parse};
+use br_rules::scoring::{Counts, points};
+use br_rules::turn::Move::{self, Copy, Guard, Jam, Pass, Restore, Write};
+use br_rules::turn::{Action, Player, turn};
+
+const LEADING_ZERO: &[u8] = b"00";
+
+/// A text, `x`, and the value.
+const VALUES: &[(&[u8], i64, Option<i64>)] = &[
+    (b"x", -5, Some(-5)),
+    (b"7", 0, Some(7)),
+    (b"-x", 5, Some(-5)),
+    (b"--x", 5, Some(5)),
+    (b"- - 3", 1, Some(3)),
+    (b"x+1", 2, Some(3)),
+    (b"x - 3 - 4", 10, Some(3)),
+    (b"2+3*x", 4, Some(14)),
+    (b"(2+3)*x", 4, Some(20)),
+    (b"2*-x", 3, Some(-6)),
+    (b"-x*2+1", 3, Some(-5)),
+    (b"-7//2", 0, Some(-4)),
+    (b"7//-2", 0, Some(-4)),
+    (b"-7//-2", 0, Some(3)),
+    (b"7//2", 0, Some(3)),
+    (b"-7%2", 0, Some(1)),
+    (b"7%-2", 0, Some(-1)),
+    (b"-7%-2", 0, Some(-1)),
+    (b"7%2", 0, Some(1)),
+    (b"-6//2", 0, Some(-3)),
+    (b"-6%2", 0, Some(0)),
+    (b"6%-3", 0, Some(0)),
+    (b"-x//2", 7, Some(-4)),
+    (b"-(x//2)", 7, Some(-3)),
+    (b"x//3%2", -10, Some(0)),
+    (b"x%5*2", -3, Some(4)),
+    (b"100//7//2", 0, Some(7)),
+    (b"x*(x+1)//2", -4, Some(6)),
+    (b"0//-5", 0, Some(0)),
+    (b"0%-5", 0, Some(0)),
+    (b"-1//1000000000000", 0, Some(-1)),
+    (b"-1%1000000000000", 0, Some(999999999999)),
+    (b"abs(x)", -9, Some(9)),
+    (b"abs( -x ) ", 9, Some(9)),
+    (b"min(x,3)", 5, Some(3)),
+    (b"max(x,3)", 5, Some(5)),
+    (b"min(3,x,-2)", 5, Some(-2)),
+    (b"max(1,2,x,4)", 9, Some(9)),
+    (b"min(1,2,3,4,5)", 0, None),
+    (b"min(x)", 1, None),
+    (b"min()", 1, None),
+    (b"abs(x,1)", 1, None),
+    (b"abs (x)", -2, Some(2)),
+    (b"1000000000000", 0, Some(1000000000000)),
+    (b"1000000000001", 0, None),
+    (b"-1000000000000", 0, Some(-1000000000000)),
+    (b"x+1", 1000000000000, None),
+    (b"x-1", -1000000000000, None),
+    (b"x*x", 1000000, Some(1000000000000)),
+    (b"x*x", 1000001, None),
+    (b"x*x", 1000000000000, None),
+    (b"x//0", 1, None),
+    (b"x%0", 1, None),
+    (b"0*(1//x)", 0, None),
+    (b"min(1,1//x)", 0, None),
+    (b"x*1000000*1000000", 1, Some(1000000000000)),
+    (b"x*1000000*1000001", 1, None),
+    (b"1000000*1000000-1+1+1", 0, None),
+    (b"", 1, None),
+    (b" ", 1, None),
+    (b"x x", 1, None),
+    (b"xx", 1, None),
+    (b"x2", 1, None),
+    (b"2x", 1, None),
+    (b"+x", 1, None),
+    (b"x**2", 1, None),
+    (b"x/2", 1, None),
+    (b"x/ /2", 1, None),
+    (b"x///2", 1, None),
+    (b"(x", 1, None),
+    (b"x)", 1, None),
+    (b"()", 1, None),
+    (b"x+", 1, None),
+    (b"*x", 1, None),
+    (b"y", 1, None),
+    (b"min", 1, None),
+    (b"min(x,,1)", 1, None),
+    (b"minx(1,2)", 1, None),
+    (b"007", 1, None),
+    (b"0", 1, Some(0)),
+    (b"1.5", 1, None),
+    (b"x if x else 1", 1, None),
+    (b"x<1", 1, None),
+    (b"x & 1", 1, None),
+    (b"abs(x)abs(x)", 1, None),
+    (b"x+\t1", 1, Some(2)),
+    (b"1e3", 1, None),
+    (b"absx", 1, None),
+    (b"99999999999999999999999999", 1, None),
+    (b"x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+xx", 1, None),
+    (b"(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((x)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", 4, Some(4)),
+    (b"((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( x )))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", 4, None),
+    (b"x                                                                                                                                                               ", 4, Some(4)),
+    (b"x                                                                                                                                                                ", 4, None),
+    (b"x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x", 1, Some(16)),
+    (b"x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+1", 1, Some(16)),
+    (b"1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1", 1, Some(21)),
+    (b"1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1", 1, None),
+    (b"-------------------------------1", 1, Some(-1)),
+    (b"------------------------------x", 1, Some(1)),
+    (b"-------------------------------x", 1, None),
+    (b"min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+1", 1, None),
+    (b"min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+x", 1, Some(7)),
+    (b"min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+min(1,2,3,4)+abs(x)", 1, Some(7)),
+    (b"x-10%-x//abs(-x)%x", 2, Some(2)),
+    (b"((abs(0)) // 3)", 0, Some(0)),
+    (b"10*min(abs(x),7,3,999999)*0 % x", -1, Some(0)),
+    (b"max(0,1,(x))", 1, Some(1)),
+    (b"max(-x // x*((x)),-(3)%3)", -1000001, Some(1000001)),
+    (b"abs((3 % 2))%-1", -1, Some(0)),
+    (b"2-(x)+abs(x+x-abs(7))", -7, Some(30)),
+    (b"-min(x,x,10*x,x)%3", -13, Some(1)),
+    (b"abs(min(3,min(x,2,x,0) % x % 7))", -1000001, Some(0)),
+    (b"abs((10%10))*min(abs(x),abs(2)) // x", -7, Some(0)),
+    (b"(x) % abs((x)) % x", -13, Some(0)),
+    (b"10%min(((2)),-x,x-x*min(x,x,10),-3-x)", 2, Some(0)),
+    (b"--3%x % (999999 // x)", 123456, Some(3)),
+    (b"abs(abs(999999)) % (abs(x))%abs(x//x)%x", 2, Some(0)),
+    (b"x%3+-x%2-3-max(0,x,7)", -1000001, Some(-8)),
+    (b"-x//x+(max(7,x)) % 3", -13, Some(0)),
+    (b"-x-1--abs(x)%x", -7, Some(6)),
+    (b"999999+max(3-0 // x,(-3),max((x),7,x))", 1, Some(1000006)),
+    (b"(max(x,x,1)*999999//x)//(-999999)", 1, Some(-1)),
+    (b"(abs(abs(min(7,x,x,7))))", 9, Some(7)),
+    (b"(abs(x % x // x+2))", 0, None),
+    (b"x // 999999 // 7%x//-x % 7%x", 2, Some(0)),
+    (b"abs(7*7)*abs(10) // abs(x)+(x)", -7, Some(63)),
+    (b"x*x%min(10,2) % (x)", 123456, Some(0)),
+    (b"min(-(0),abs(2)*(999999),((x)))%(x)", -1000001, Some(0)),
+    (b"abs(abs(x%x))", -13, Some(0)),
+    (b"(abs(999999)+-x // 3)", 9, Some(999996)),
+    (b"max(2,abs(3*x)//(x)*min(7,999999,x),max(--x,999999,abs(x)-x%x,abs(x)))", 2, Some(999999)),
+    (b"abs(2+abs(x))*0", -7, Some(0)),
+    (b"((999999//2))*min(x // x//min(x,7,x),min(3,x)--10,-min(7,2,x))", 9, Some(-999998)),
+    (b"-min((x//x),abs(x % 10),999999*3*x//x,x--7)", 123456, Some(-1)),
+    (b"x % 2*x%3 // 2+-10", 2, Some(-10)),
+    (b"(abs(x))//x % (-abs(7))", 0, None),
+    (b"2-(x*2)%max(0,-x,-x)-(x % 7)", -13, Some(1)),
+    (b"2 % -x % -3*x // 999999 % x", 123456, Some(123455)),
+    (b"abs(min(abs(x%1),max(x,999999)%abs(x),min((x),x,(x),-x)))", 9, Some(9)),
+    (b"-7//-7-abs((0))", -1000001, Some(1)),
+    (b"-3*999999*3 % x%x%max(x,0,10)", 2, Some(1)),
+    (b"max(1,999999,(0)//7,(10//x))+max(-(7),0,7,-7)", 9, Some(1000006)),
+    (b"abs((abs(x)))", 1, Some(1)),
+    (b"-10%(x)*x//max(-1-abs(x),(max(x,x,x)),(x)+2)", 1, Some(0)),
+    (b"abs(-max(x,x,x) % abs(10))", -1, Some(1)),
+    (b"abs(-(999999*999999))", 123456, Some(999998000001)),
+    (b"(abs(-x))*-3", -13, Some(-39)),
+    (b"7+x%abs(abs(999999)%1)", 0, None),
+    (b"((-abs(x)))", -7, Some(-7)),
+    (b"-(-x)*x // max(0,x,2,x)", -7, Some(24)),
+    (b"x*10-x-x-7 // x", -1000001, Some(-8000007)),
+    (b"(-x//3//x+(abs(0)))", 123456, Some(-1)),
+    (b"(1*abs(7)-x)", -7, Some(14)),
+    (b"x // min((3) % x,(1-x),(1)%3//10)", -7, Some(1)),
+    (b"-min(0,max(999999,2 % x,abs(7)))", -1, Some(0)),
+    (b"x---x-abs(3)", 9, Some(-3)),
+    (b"-2 // 10//-x % abs(1//1+abs(2))", -1, Some(2)),
+    (b"x % abs(999999)", -1, Some(999998)),
+    (b"min((abs(x)),3//x,2//1-x//x)*(10*x//10)", 123456, Some(0)),
+    (b"2+abs(x)//abs(10)*abs(x)", -1000001, Some(100000100002)),
+    (b"(abs((abs(x))))", -1, Some(1)),
+    (b"min((-x%999999),--(7),abs((-x)))", 9, Some(7)),
+    (b"-abs(abs(10 // 3))", -7, Some(-3)),
+];
+
+/// Entered, first round, passed, cases, blocks, repairs, copies, hits taken, hits landed. Then the points.
+const POINTS: &[([u32; 9], [u32; 5])] = &[
+    ([1, 1, 6, 6, 0, 0, 0, 0, 0], [50, 12, 0, 0, 62]),
+    ([1, 0, 6, 6, 0, 0, 0, 0, 0], [50, 12, 0, 2, 64]),
+    ([1, 1, 1, 4, 0, 0, 0, 0, 0], [13, 12, 0, 0, 25]),
+    ([1, 1, 1, 3, 1, 1, 1, 1, 1], [17, 16, 9, 8, 50]),
+    ([1, 0, 5, 6, 2, 0, 0, 5, 2], [42, 8, 14, 6, 70]),
+    ([1, 1, 3, 4, 0, 0, 0, 9, 3], [38, 0, 20, 0, 58]),
+    ([1, 0, 6, 6, 9, 9, 9, 9, 9], [50, 20, 20, 10, 100]),
+    ([0, 1, 6, 6, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0]),
+    ([1, 1, 0, 6, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0]),
+    ([1, 1, 1, 100, 0, 0, 1, 0, 0], [1, 12, 2, 0, 15]),
+    ([1, 0, 3, 4, 3, 0, 0, 3, 2], [38, 15, 14, 9, 76]),
+    ([1, 0, 4, 9, 3, 3, 3, 1, 1], [22, 20, 13, 10, 65]),
+    ([1, 0, 9, 11, 3, 0, 0, 1, 0], [41, 20, 0, 9, 70]),
+    ([1, 0, 3, 5, 3, 3, 3, 3, 3], [30, 20, 20, 10, 80]),
+    ([1, 1, 1, 3, 0, 1, 3, 1, 2], [17, 12, 20, 5, 54]),
+    ([1, 1, 11, 11, 2, 3, 3, 2, 3], [50, 20, 20, 10, 100]),
+    ([1, 0, 6, 10, 0, 2, 1, 2, 0], [30, 12, 2, 10, 54]),
+    ([1, 0, 11, 12, 2, 2, 0, 0, 3], [46, 20, 20, 10, 96]),
+    ([1, 1, 2, 11, 2, 0, 3, 1, 0], [9, 17, 6, 6, 38]),
+    ([1, 1, 4, 5, 0, 0, 0, 3, 2], [40, 3, 14, 0, 57]),
+    ([1, 1, 9, 9, 1, 0, 2, 0, 0], [50, 16, 4, 3, 73]),
+    ([1, 0, 1, 2, 3, 2, 2, 1, 0], [25, 20, 4, 10, 59]),
+    ([1, 1, 3, 6, 1, 3, 3, 3, 3], [25, 16, 20, 10, 71]),
+    ([1, 0, 10, 11, 2, 3, 1, 2, 3], [45, 20, 20, 10, 95]),
+    ([1, 1, 5, 5, 2, 0, 3, 2, 0], [50, 14, 6, 6, 76]),
+    ([1, 0, 1, 7, 2, 3, 2, 2, 2], [7, 20, 18, 10, 55]),
+    ([1, 1, 1, 12, 0, 0, 2, 2, 3], [4, 6, 20, 0, 30]),
+    ([1, 1, 2, 5, 2, 1, 2, 2, 2], [20, 17, 18, 10, 65]),
+    ([1, 1, 1, 5, 0, 1, 2, 1, 2], [10, 12, 18, 5, 45]),
+    ([1, 1, 2, 4, 3, 0, 0, 2, 2], [25, 18, 14, 9, 66]),
+];
+
+fn main() -> u8 {
+    let mut failed = 0;
+    for (text, x, expected) in VALUES {
+        let found = parse(text).and_then(|it| value(&it, *x));
+        failed += report(found == *expected, text);
+    }
+    failed += report(parse(LEADING_ZERO).is_none(), LEADING_ZERO);
+    for (c, p) in POINTS {
+        let it = points(Counts {
+            entered: c[0] == 1,
+            first_round: c[1] == 1,
+            passed: c[2],
+            cases: c[3],
+            blocks: c[4],
+            repairs: c[5],
+            copies: c[6],
+            hits_taken: c[7],
+            hits_landed: c[8],
+        });
+        failed += report([it.quality, it.defense, it.offense, it.adaptation, it.total] == *p, b"points");
+    }
+    failed += grades();
+    failed += turns();
+    if failed == 0 { 0 } else { 1 }
+}
+
+fn report(fine: bool, what: &[u8]) -> u32 {
+    if fine {
+        return 0;
+    }
+    println!("wrong: {}", String::from_utf8_lossy(what));
+    1
+}
+
+fn grades() -> u32 {
+    let cases = [(0, 0), (1, 1), (2, 4), (3, 10), (-2, 4)];
+    let square = parse(b"x*x").unwrap();
+    let inverse = parse(b"6//x").unwrap();
+    report(grade(&square, &cases) == Some(4), b"grade")
+        + report(grade(&square, &[]) == Some(0), b"no cases")
+        + report(grade(&inverse, &cases) == None, b"one case has no value")
+        + report(grade(&inverse, &cases[1..]) == Some(0), b"none met")
+        + report(grade_text(b"x *", &cases) == None, b"no formula")
+        + report(grade_text(b"abs(x)", &cases) == Some(2), b"grade_text")
+}
+
+fn player(text: &[u8], backup: &[u8], hit: bool, out: bool) -> Player {
+    Player { text: text.to_vec(), backup: backup.to_vec(), hit, out }
+}
+
+fn check(players: &[Player], moves: &[Move], expected: &str) -> u32 {
+    let mut found = String::new();
+    for row in &turn(players, moves, &[(0, 1), (1, 2), (2, 3), (-3, -2)]) {
+        if !found.is_empty() {
+            found.push_str("; ");
+        }
+        match row.action {
+            Action::Out => found.push_str("out"),
+            Action::Miss => found.push_str("miss"),
+            Action::Write => found.push_str("write"),
+            Action::Jam(at) => found.push_str(&format!("jam {}", at)),
+            Action::Copy(at) => found.push_str(&format!("copy {}", at)),
+            Action::Restore => found.push_str("restore"),
+            Action::Guard => found.push_str("guard"),
+        }
+        let text = String::from_utf8_lossy(&row.text);
+        let backup = String::from_utf8_lossy(&row.backup);
+        let hit = if row.hit { "hit" } else { "-" };
+        let landed = if row.landed { "landed" } else { "-" };
+        found.push_str(&format!("|{}|{}|{}|{}|{}|{}", text, backup, hit, landed, row.blocked, row.passed));
+    }
+    if found == expected {
+        return 0;
+    }
+    println!("expected {}\n   found {}", expected, found);
+    1
+}
+
+/// Each row is `action|text|backup|hit|landed|blocked|passed`.
+fn turns() -> u32 {
+    let mut failed = 0;
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x", b"", false, false)],
+        &[Guard, Jam(0)],
+        "guard|x+1||-|-|1|4; jam 0|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x", b"", false, false), player(b"x", b"", false, false), player(b"0", b"", false, false)],
+        &[Guard, Jam(0), Jam(0), Jam(0)],
+        "guard|x+1||-|-|3|4; jam 0|x||-|-|0|0; jam 0|x||-|-|0|0; jam 0|0||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x", b"", false, false), player(b"x", b"", false, false), player(b"0", b"", false, false)],
+        &[Pass, Jam(0), Jam(0), Guard],
+        "miss|(x+1) + 1|x+1|hit|-|0|0; jam 0|x||-|landed|0|0; jam 0|x||-|-|0|0; guard|0||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x", b"", false, false)],
+        &[Jam(1), Jam(0)],
+        "jam 1|(x+1) + 1|x+1|hit|landed|0|0; jam 0|(x) + 1|x|hit|landed|0|4",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x", b"", false, false), player(b"7", b"", false, false)],
+        &[Write(b" x + 1 ".to_vec()), Copy(0), Jam(1)],
+        "write|x + 1||-|-|0|4; copy 0|(x+1) + 1|x+1|hit|-|0|0; jam 1|7||-|landed|0|0",
+    );
+    failed += check(
+        &[player(b"(x+1) + 1", b"x+1", true, false), player(b"x", b"", false, false)],
+        &[Restore, Jam(0)],
+        "restore|(x+1) + 1|x+1|hit|-|0|0; jam 0|x||-|landed|0|0",
+    );
+    failed += check(
+        &[player(b"x", b"x+1", false, false), player(b"x", b"", true, false)],
+        &[Restore, Restore],
+        "miss|x|x+1|-|-|0|0; miss|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, true), player(b"x", b"", false, false), player(b"5", b"", false, false)],
+        &[Jam(1), Jam(0), Copy(0)],
+        "out|x+1||-|-|0|4; miss|x||-|-|0|0; miss|5||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"", b"", false, false), player(b"x", b"", false, false)],
+        &[Write(b"y".to_vec()), Jam(0)],
+        "miss|||-|-|0|0; miss|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"", b"", false, false), player(b"x", b"", false, false)],
+        &[Write(b"x+1".to_vec()), Jam(0)],
+        "write|x+1||-|-|0|4; miss|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x", b"", false, false), player(b"x", b"", false, false)],
+        &[Jam(0), Jam(1)],
+        "miss|x||-|-|0|0; miss|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1", b"", false, false), player(b"x", b"", false, false)],
+        &[Pass, Jam(0)],
+        "miss|(x+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1) + 1|x+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1|hit|-|0|0; jam 0|x||-|landed|0|0",
+    );
+    failed += check(
+        &[player(b"x                                                                                                                                                      +1", b"", false, false), player(b"x", b"", false, false)],
+        &[Pass, Jam(0)],
+        "miss|(x                                                                                                                                                      +1) + 1|x                                                                                                                                                      +1|hit|-|0|0; jam 0|x||-|landed|0|0",
+    );
+    failed += check(
+        &[player(b"x                                                                                                                                                        +1", b"", false, false), player(b"x", b"", false, false), player(b"x", b"", false, false)],
+        &[Pass, Jam(0), Jam(0)],
+        "miss|x                                                                                                                                                        +1||-|-|0|4; jam 0|x||-|-|0|0; jam 0|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x+1", b"x", false, false), player(b"x", b"", false, false)],
+        &[Write(b"1//x".to_vec()), Copy(2), Jam(1)],
+        "miss|x+1||-|-|0|4; copy 2|(x) + 1|x|hit|-|0|4; jam 1|x||-|landed|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"", false, false), player(b"x", b"", false, false)],
+        &[Pass, Jam(8)],
+        "miss|x+1||-|-|0|4; miss|x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"", b"x+1", false, false), player(b"(x) + 1", b"x+1", false, true), player(b"abs(x)", b"(x) + 1", true, true), player(b"(x) + 1", b"x+1", false, false)],
+        &[Copy(1), Write(b"x*x".to_vec()), Write(b"x*x".to_vec()), Jam(3)],
+        "miss||x+1|-|-|0|0; out|(x) + 1|x+1|-|-|0|4; out|abs(x)|(x) + 1|-|-|0|0; miss|(x) + 1|x+1|-|-|0|4",
+    );
+    failed += check(
+        &[player(b"x*x", b"x*x", true, false), player(b"x+1", b"", true, false), player(b"0", b"abs(x)", false, false), player(b"abs(x)", b"x*x", true, false)],
+        &[Jam(3), Write(b"1//x".to_vec()), Jam(1), Jam(2)],
+        "jam 3|x*x|x*x|-|landed|0|0; miss|(x+1) + 1|x+1|hit|-|0|0; jam 1|(0) + 1|0|hit|landed|0|1; jam 2|(abs(x)) + 1|abs(x)|hit|landed|0|3",
+    );
+    failed += check(
+        &[player(b"(x) + 1", b"", false, false), player(b"x*x", b"", true, false)],
+        &[Restore, Restore],
+        "miss|(x) + 1||-|-|0|4; miss|x*x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"(x) + 1", false, false), player(b"0", b"abs(x)", false, true), player(b"x+1", b"abs(x)", true, false), player(b"x*x", b"1//x", true, false)],
+        &[Copy(1), Jam(3), Jam(1), Copy(0)],
+        "miss|x+1|(x) + 1|-|-|0|4; out|0|abs(x)|-|-|0|0; miss|x+1|abs(x)|-|-|0|4; copy 0|x+1|1//x|-|-|0|4",
+    );
+    failed += check(
+        &[player(b"", b"x", false, false), player(b"x+1", b"0", true, false), player(b"0", b"abs(x)", true, false), player(b"0", b"", false, false)],
+        &[Copy(2), Jam(2), Pass, Restore],
+        "copy 2|0|x|-|-|0|0; jam 2|x+1|0|-|landed|0|4; miss|(0) + 1|0|hit|-|0|1; miss|0||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x*x", b"1//x", true, false), player(b"0", b"x+1", true, false), player(b"x*x", b"(x) + 1", false, false), player(b"x+1", b"abs(x)", false, false)],
+        &[Write(b"x*x".to_vec()), Restore, Jam(0), Jam(3)],
+        "write|(x*x) + 1|x*x|hit|-|0|2; restore|x+1|x+1|-|-|0|4; jam 0|x*x|(x) + 1|-|landed|0|0; miss|x+1|abs(x)|-|-|0|4",
+    );
+    failed += check(
+        &[player(b"0", b"", false, false), player(b"", b"x*x", true, false)],
+        &[Copy(1), Jam(1)],
+        "miss|0||-|-|0|0; miss||x*x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"", b"x*x", true, false), player(b"1//x", b"1//x", true, false)],
+        &[Jam(1), Jam(1)],
+        "jam 1||x*x|-|-|0|0; miss|1//x|1//x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"abs(x)", b"0", true, true), player(b"abs(x)", b"(x) + 1", true, false), player(b"1//x", b"x+1", true, false), player(b"(x) + 1", b"abs(x)", false, false)],
+        &[Copy(3), Jam(1), Pass, Write(b"x+1".to_vec())],
+        "out|abs(x)|0|-|-|0|0; miss|abs(x)|(x) + 1|-|-|0|0; miss|1//x|x+1|-|-|0|0; write|x+1|abs(x)|-|-|0|4",
+    );
+    failed += check(
+        &[player(b"1//x", b"1//x", false, false), player(b"abs(x)", b"1//x", true, false)],
+        &[Guard, Pass],
+        "guard|1//x|1//x|-|-|0|0; miss|abs(x)|1//x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"abs(x)", b"", false, false), player(b"x+1", b"x", false, false), player(b"x", b"x", false, true), player(b"1//x", b"x", false, false)],
+        &[Pass, Jam(1), Jam(0), Pass],
+        "miss|abs(x)||-|-|0|0; miss|x+1|x|-|-|0|4; out|x|x|-|-|0|0; miss|1//x|x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"1//x", b"x", true, false), player(b"abs(x)", b"", false, false)],
+        &[Write(b"x+1".to_vec()), Pass],
+        "write|x+1|x|-|-|0|4; miss|abs(x)||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"", b"abs(x)", false, false), player(b"x+1", b"", true, false), player(b"x", b"x", false, false)],
+        &[Guard, Write(b"1//x".to_vec()), Pass],
+        "guard||abs(x)|-|-|0|0; miss|x+1||-|-|0|4; miss|x|x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"", b"(x) + 1", true, false), player(b"", b"1//x", true, false), player(b"", b"0", false, false), player(b"", b"x+1", false, false)],
+        &[Guard, Copy(3), Jam(3), Pass],
+        "guard||(x) + 1|-|-|0|0; miss||1//x|-|-|0|0; miss||0|-|-|0|0; miss||x+1|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x", b"", false, false), player(b"abs(x)", b"x*x", false, true), player(b"x*x", b"0", false, true)],
+        &[Guard, Jam(0), Pass],
+        "guard|x||-|-|0|0; out|abs(x)|x*x|-|-|0|0; out|x*x|0|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"(x) + 1", b"x+1", false, false), player(b"1//x", b"", false, false)],
+        &[Write(b"".to_vec()), Guard],
+        "miss|(x) + 1|x+1|-|-|0|4; guard|1//x||-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x+1", b"abs(x)", false, false), player(b"x+1", b"x+1", false, false), player(b"", b"x", false, false), player(b"abs(x)", b"x", false, true)],
+        &[Guard, Guard, Restore, Write(b"".to_vec())],
+        "guard|x+1|abs(x)|-|-|0|4; guard|x+1|x+1|-|-|0|4; miss||x|-|-|0|0; out|abs(x)|x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"abs(x)", b"", true, false), player(b"1//x", b"x*x", false, false)],
+        &[Jam(1), Pass],
+        "jam 1|abs(x)||-|-|0|0; miss|1//x|x*x|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x", b"abs(x)", true, true), player(b"1//x", b"(x) + 1", true, false), player(b"(x) + 1", b"x+1", false, false)],
+        &[Jam(1), Guard, Guard],
+        "out|x|abs(x)|-|-|0|0; guard|1//x|(x) + 1|-|-|0|0; guard|(x) + 1|x+1|-|-|0|4",
+    );
+    failed += check(
+        &[player(b"0", b"x", false, false), player(b"x*x", b"", true, false), player(b"0", b"abs(x)", false, false), player(b"x", b"x+1", true, true)],
+        &[Write(b"x*x".to_vec()), Jam(2), Pass, Jam(3)],
+        "write|x*x|x|-|-|0|0; jam 2|x*x||-|landed|0|0; miss|(0) + 1|0|hit|-|0|1; out|x|x+1|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"abs(x)", b"(x) + 1", true, false), player(b"abs(x)", b"x+1", false, false), player(b"abs(x)", b"abs(x)", false, true), player(b"1//x", b"x+1", true, true)],
+        &[Write(b"(x) + 1".to_vec()), Write(b"(x) + 1".to_vec()), Jam(0), Jam(1)],
+        "write|(x) + 1|(x) + 1|-|-|0|4; write|(x) + 1|x+1|-|-|0|4; out|abs(x)|abs(x)|-|-|0|0; out|1//x|x+1|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"x", b"x*x", true, false), player(b"0", b"(x) + 1", false, false)],
+        &[Guard, Guard],
+        "guard|x|x*x|-|-|0|0; guard|0|(x) + 1|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"1//x", b"abs(x)", false, false), player(b"abs(x)", b"x+1", false, false), player(b"", b"x+1", false, false), player(b"0", b"0", true, true)],
+        &[Write(b"".to_vec()), Write(b"x".to_vec()), Jam(1), Write(b"1//x".to_vec())],
+        "miss|1//x|abs(x)|-|-|0|0; write|(x) + 1|x|hit|-|0|4; jam 1||x+1|-|landed|0|0; out|0|0|-|-|0|0",
+    );
+    failed += check(
+        &[player(b"1//x", b"", true, false), player(b"", b"(x) + 1", false, false), player(b"0", b"0", false, true), player(b"x*x", b"x", false, false)],
+        &[Jam(3), Restore, Restore, Restore],
+        "jam 3|1//x||-|landed|0|0; miss||(x) + 1|-|-|0|0; out|0|0|-|-|0|0; miss|(x*x) + 1|x*x|hit|-|0|2",
+    );
+    failed
+}

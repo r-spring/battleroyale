@@ -1,0 +1,157 @@
+-- What the default tactic doesn't find about a turn.
+from RattleGenerated.Prelude use ThisTarget
+mod Turn ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+use Rattle.br_rules.crate.needs as needs
+from Rattle.br_rules.specs.Turn use At, LandedHits, OneLands, Settles, jams
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.br_rules.types use
+    Guard, Jam, Write, turn-Plan as Plan, turn-Player as Player, turn-Row as Row
+from native.Decide use dec_lt
+from native.List use drop, length, lengths, take, take-append-drop
+from std.Bool use false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  -- What a pushed list has is an old element or the new one.
+  pushed : (list : List A) (x : A) (i : ℕ) (it : A)
+      → At (list ++ [ x ]) i it → At list i it ⊎ ((i ≡ length list) × (it ≡ x))
+  pushed [] _ zero _ at = inr (refl, grind_qf)
+  pushed [] _ (suc _) _ at = absurd grind_qf
+  pushed (_ ∷ _) _ zero _ at = inl at
+  pushed (_ ∷ rest) x (suc i) it at =
+      elim (pushed rest x i it at) [ inl old ↦ inl old | inr new ↦ inr (ap suc new.0, new.1) ]
+
+  within : (list : List A) (i : ℕ) (it : A) → At list i it → i < length list
+  within [] _ _ at = absurd grind_qf
+  within (_ ∷ _) zero _ _ = omega
+  within (_ ∷ rest) (suc i) it at = omega (within rest i it at)
+
+  element : (list : List A) (i : ℕ) → i < length list → (it : A) × At list i it
+  element [] _ below = absurd omega
+  element (x ∷ _) zero _ = (x, refl)
+  element (_ ∷ rest) (suc i) below = element rest i omega
+
+  trimmed : (list middle text : List A) (start end : ℕ)
+      → middle ≡ drop start list → text ≡ take end middle
+      → list ≡ take start list ++ (text ++ drop end middle)
+  trimmed list middle text start end dropped taken =
+      rw (taken, take-append-drop, dropped, take-append-drop) refl
+
+counted : (plans : List Plan) (i target : ℕ) (plan : Plan)
+    → At plans i plan → plan.action ≡ Jam target → 1 ≤ jams plans target
+counted [] _ _ _ at _ = absurd grind_qf
+counted (first ∷ _) zero target plan at jam = grind_qf
+counted (_ ∷ rest) (suc i) target plan at jam = omega (counted rest i target plan at jam)
+
+counted_before : (plans : List Plan) (i j target : ℕ) (plan : Plan)
+    → i < j → At plans i plan → plan.action ≡ Jam target → 1 ≤ jams (take j plans) target
+counted_before [] _ _ _ _ _ at _ = absurd grind_qf
+counted_before (_ ∷ _) _ zero _ _ below _ _ = absurd omega
+counted_before (first ∷ _) zero (suc _) target plan _ at jam = grind_qf
+counted_before (_ ∷ rest) (suc i) (suc j) target plan below at jam =
+    omega (counted_before rest i j target plan omega at jam)
+
+-- ---- The whole turn
+
+abbrev Settled : List Player → List Plan → (cases : ℕ) → List Row → Type 0
+Settled players plans cases rows =
+    (i : ℕ) (row : Row) → At rows i row
+    → (me : Player) × At players i me × Settles me plans i cases row
+
+-- Two jams that land can't have the same target, as the later one would see the earlier.
+no_earlier : (players : List Player) (plans : List Plan) (cases : ℕ) (rows : List Row)
+    → Settled players plans cases rows
+    → (i j target : ℕ) (a b : Row) → i < j → At rows i a → At rows j b → b.landed ≡ true
+    → a.action ≡ Jam target → b.action ≡ Jam target → ⊥
+no_earlier players plans cases rows settled i j target a b below at_a at_b landed jam_a jam_b =
+    let (_, _, (plan, at, same, _, _, _)) = settled i a at_a in
+    let (_, _, (_, _, _, _, _, lands)) = settled j b at_b in
+    let (other, jam, none_before, _) = lands landed in
+    let is : other ≡ target = cc in
+    let before = counted_before plans i j target plan below at (sym same ∙ jam_a) in
+    omega (before, ap (jams (take j plans)) is, none_before)
+
+pub turn-turn-loop-seat-preserved {𝓁} : needs.turn-turn-loop-seat-preserved-goal {𝓁}
+turn-turn-loop-seat-preserved known =
+    let (len, _, each) = known.loop-seat.invariant in
+    let is = known.push.ensures.value in
+    (rw is (grind lengths), grind, λ i plan at.
+      elim (pushed known.loop-seat.plans known.plan.result i plan (rw is at at)) [
+        | inl old ↦ each i plan old
+        | inr (place, same) ↦ rw (place, same, len) known.plan.ensures.value
+      ])
+
+pub turn-turn-loop-seat-2-preserved {𝓁} : needs.turn-turn-loop-seat-2-preserved-goal {𝓁}
+turn-turn-loop-seat-2-preserved known =
+    let (len, _, each) = known.loop-seat-2.invariant in
+    let is = known.push-2.ensures.value in
+    (rw is (grind lengths), grind, λ i row at.
+      elim (pushed known.loop-seat-2.rows known.settle.result i row (rw is at at)) [
+        | inl old ↦ each i row old
+        | inr (place, same) ↦
+            rw (place, same, len) (known.element-players.value, known.element-players.is,
+              rw known.deref.ensures.value at known.settle.ensures.value)
+      ])
+
+pub turn-turn-returns-clause-one_lands {𝓁} : needs.turn-turn-returns-clause-one_lands-goal {𝓁}
+turn-turn-returns-clause-one_lands known i j target a b at_a at_b lands_a lands_b jam_a jam_b =
+    let never = no_earlier _ _ _ _ known.loop-seat-2.invariant.2 in
+    elim (dec_lt i j) [
+      | yes below ↦ absurd (never i j target a b below at_a at_b lands_b jam_a jam_b)
+      | no above ↦ elim (dec_lt j i) [
+          | yes below ↦ absurd (never j i target b a below at_b at_a lands_a jam_b jam_a)
+          | no above_too ↦ omega
+        ]
+    ]
+
+pub turn-turn-returns-clause-jams_hit {𝓁} : needs.turn-turn-returns-clause-jams_hit-goal {𝓁}
+turn-turn-returns-clause-jams_hit known seat target row at landed jam =
+    let (_, _, each) = known.loop-seat-2.invariant in
+    let (_, _, (plan, planned, same, _, _, lands)) = each seat row at in
+    let (other, other_jam, _, (victim, new, at_victim, jammed)) = lands landed in
+    let is : other ≡ target = cc in
+    let at_target : At known.loop-seat.plans target victim = rw is at at_victim in
+    let below = within known.loop-seat.plans target victim at_target in
+    let (hit, at_hit) = element known.loop-seat-2.rows target grind in
+    let (_, _, (its_plan, its_at, _, _, mark, _)) = each target hit at_hit in
+    let one = counted known.loop-seat.plans seat target plan planned (sym same ∙ jam) in
+    (hit, at_hit, elim mark [
+      | inl (_, _, _, inl zero_jams) ↦ absurd (omega only (one, zero_jams))
+      | inl (_, _, _, inr unchanged) ↦ absurd grind_qf
+      | inr (is_hit, _, _) ↦ is_hit
+    ])
+
+pub turn-choose-returns-then-is_some {𝓁} : needs.turn-choose-returns-then-is_some-goal {𝓁}
+turn-choose-returns-then-is_some known =
+    let (middle, (start, _, _, dropped), (end, _, _, _, taken)) =
+      known.trim_ascii-text.ensures.value in
+    let at : At known.args.moves.now known.args.seat (Write known.in-Write.field-0) =
+      grind_qf known.get.ensures.value in
+    let sent = known.in-Write.field-0 in
+    let parts = trimmed sent middle known.to_vec.result start end
+          (rw known.deref.ensures.value at dropped) (grind (auto, taken)) in
+    ((known.element-players.value, known.element-players.is,
+        (known.if-out.is, (sent, take start sent, drop end middle, at, parts))),
+      (λ me seated out. absurd grind_qf), (λ me seated _ guards. absurd grind_qf))
+
+pub turn-choose-returns {𝓁} : needs.turn-choose-returns-goal {𝓁}
+turn-choose-returns known =
+    let never : ¬ At known.args.moves.now known.args.seat Guard =
+      elim known.after-match-get.branch [
+        | inl way ↦ λ at. grind_qf
+        | inr (inl way) ↦ λ at. grind_qf
+        | inr (inr (inl way)) ↦ λ at. grind_qf
+        | inr (inr (inr (inl way))) ↦ λ at. grind_qf
+        | inr (inr (inr (inr way))) ↦ elim way.after-match-get-2.branch [
+            | inl way ↦ λ at. grind_qf
+            | inr way ↦ λ at.
+                (rw way.in-None-get.is at known.get.ensures.value) (within _ _ _ at)
+          ]
+      ] in
+    ((known.element-players.value, known.element-players.is,
+        (known.if-out.is, never, grind auto)),
+      (λ me seated out. absurd grind_qf), (λ me seated _ guards. absurd (never guards)))

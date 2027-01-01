@@ -1,0 +1,11 @@
+// json crate root. Plain root (no dialect attr): confined crates may call it.
+// UNCHECKED: no compiler run, no proofs.
+pub mod api;
+pub mod parse;
+pub mod write;
+pub mod access;
+
+pub use api::{Value, Fail, MAX_DEPTH};
+pub use parse::parse;
+pub use write::{write, write_pretty, obj_new, obj_push, arr_new, arr_push, num_from_f64, num_from_i64, str_new};
+pub use access::{is_null, is_bool, is_num, is_str, is_arr, is_obj, as_bool, as_str, as_f64, as_u64, as_i64, len, index, get, find, keys};

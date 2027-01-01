@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Scoring ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+use Rattle.br_rules.crate.needs as needs
+from native.Nat use div-lt_iff_lt-mul
+
+at_most_all : (passed cases : ℕ)
+    → 0 < passed → passed ≤ cases → (100 * passed + cases) / (2 * cases) < 51
+at_most_all passed cases some_ all = (div-lt_iff_lt-mul {k = 2 * cases} omega).1 omega
+
+pub scoring-points-returns-clause-rounded {𝓁} : needs.scoring-points-returns-clause-rounded-goal {𝓁}
+scoring-points-returns-clause-rounded known _ some_ all =
+    omega (at_most_all known.args.c.passed known.args.c.cases some_ all,
+      known.at_most-quality.ensures.value)

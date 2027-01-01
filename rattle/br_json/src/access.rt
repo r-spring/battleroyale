@@ -1,0 +1,135 @@
+#![dialect(Rust)]
+// UNCHECKED: no compiler run, no proofs. Accessors over api::Value. Err codes: 3 type mismatch, 4 missing.
+use crate::api::{Value, Fail};
+
+pub fn is_null(v: &Value) -> bool {
+    match v { Value::Null => true, _ => false }
+}
+
+pub fn is_bool(v: &Value) -> bool {
+    match v { Value::Bool(_) => true, _ => false }
+}
+
+pub fn is_num(v: &Value) -> bool {
+    match v { Value::Num { text: _, f: _ } => true, _ => false }
+}
+
+pub fn is_str(v: &Value) -> bool {
+    match v { Value::Str(_) => true, _ => false }
+}
+
+pub fn is_arr(v: &Value) -> bool {
+    match v { Value::Arr(_) => true, _ => false }
+}
+
+pub fn is_obj(v: &Value) -> bool {
+    match v { Value::Obj(_) => true, _ => false }
+}
+
+fn mismatch(what: &str) -> Fail {
+    Fail { code: 3, msg: String::from(what) }
+}
+
+pub fn as_bool(v: &Value) -> Result<bool, Fail> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        _ => Err(mismatch("bool")),
+    }
+}
+
+pub fn as_str(v: &Value) -> Result<&str, Fail> {
+    match v {
+        Value::Str(s) => Ok(s.as_str()),
+        _ => Err(mismatch("string")),
+    }
+}
+
+pub fn as_f64(v: &Value) -> Result<f64, Fail> {
+    match v {
+        Value::Num { text: _, f } => Ok(*f),
+        _ => Err(mismatch("number")),
+    }
+}
+
+// Exact: text must be an integer literal (no fraction, no exponent) in range.
+pub fn as_u64(v: &Value) -> Result<u64, Fail> {
+    match v {
+        Value::Num { text, f: _ } => match text.parse::<u64>() {
+            Ok(x) => Ok(x),
+            Err(_) => Err(mismatch("u64")),
+        },
+        _ => Err(mismatch("number")),
+    }
+}
+
+pub fn as_i64(v: &Value) -> Result<i64, Fail> {
+    match v {
+        Value::Num { text, f: _ } => match text.parse::<i64>() {
+            Ok(x) => Ok(x),
+            Err(_) => Err(mismatch("i64")),
+        },
+        _ => Err(mismatch("number")),
+    }
+}
+
+pub fn len(v: &Value) -> Result<usize, Fail> {
+    match v {
+        Value::Arr(xs) => Ok(xs.len()),
+        Value::Obj(kv) => Ok(kv.len()),
+        _ => Err(mismatch("array or object")),
+    }
+}
+
+pub fn index(v: &Value, i: usize) -> Result<&Value, Fail> {
+    match v {
+        Value::Arr(xs) => {
+            if i < xs.len() {
+                Ok(&xs[i])
+            } else {
+                Err(Fail { code: 4, msg: String::from("index out of range") })
+            }
+        }
+        _ => Err(mismatch("array")),
+    }
+}
+
+pub fn get<'a>(v: &'a Value, key: &str) -> Result<&'a Value, Fail> {
+    match v {
+        Value::Obj(kv) => {
+            for (k, item) in kv {
+                if k.as_str() == key {
+                    return Ok(item);
+                }
+            }
+            Err(Fail { code: 4, msg: String::from("missing key") })
+        }
+        _ => Err(mismatch("object")),
+    }
+}
+
+pub fn find<'a>(v: &'a Value, key: &str) -> Result<Option<&'a Value>, Fail> {
+    match v {
+        Value::Obj(kv) => {
+            for (k, item) in kv {
+                if k.as_str() == key {
+                    return Ok(Some(item));
+                }
+            }
+            Ok(None)
+        }
+        _ => Err(mismatch("object")),
+    }
+}
+
+pub fn keys(v: &Value) -> Result<Vec<&str>, Fail> {
+    match v {
+        Value::Obj(kv) => {
+            let mut out = Vec::new();
+            for (k, _) in kv {
+                out.push(k.as_str());
+            }
+            Ok(out)
+        }
+        _ => Err(mismatch("object")),
+    }
+}

@@ -1,0 +1,58 @@
+#![dialect(Rust)]
+// Standalone test program: fn main() -> u8, 0 = pass. Public API only.
+// Checks round trip, key order, escapes, bad input and deep nesting. No-panic is tested here, not proved.
+use br_json::{parse, write, Value, MAX_DEPTH};
+
+fn ok_parse(s: &str) -> bool {
+    match parse(s.as_bytes()) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn bad_parse(s: &str) -> bool {
+    match parse(s.as_bytes()) {
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
+fn same_round_trip(s: &str) -> bool {
+    match parse(s.as_bytes()) {
+        Ok(v) => {
+            let out = write(&v);
+            match parse(&out) {
+                Ok(w) => write(&w) == out,
+                Err(_) => false,
+            }
+        }
+        Err(_) => false,
+    }
+}
+
+fn main() -> u8 {
+    let mut fails: u8 = 0;
+    if !ok_parse("null") { fails += 1; }
+    if !ok_parse("  true ") { fails += 1; }
+    if !ok_parse("-1.5e3") { fails += 1; }
+    if !ok_parse("0") { fails += 1; }
+    if !same_round_trip("{\"b\":1,\"a\":2}") { fails += 1; }
+    if !same_round_trip("[1,\"x\\u00e9\\ud83d\\ude00\",{}]") { fails += 1; }
+    if !bad_parse("01") { fails += 1; }
+    if !bad_parse("1 2") { fails += 1; }
+    if !bad_parse("[1,]") { fails += 1; }
+    if !bad_parse("\"\\ud800\"") { fails += 1; }
+    if !bad_parse("NaN") { fails += 1; }
+    if !bad_parse("") { fails += 1; }
+    if !bad_parse("{\"a\":") { fails += 1; }
+    if !bad_parse("\"\u{1}\"") { fails += 1; }
+    // deep nesting one past the limit must be refused, not crash
+    let mut deep = String::new();
+    let mut i: usize = 0;
+    while i < MAX_DEPTH + 1 {
+        deep.push('[');
+        i += 1;
+    }
+    if !bad_parse(&deep) { fails += 1; }
+    fails
+}

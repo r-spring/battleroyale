@@ -1,0 +1,69 @@
+-- What a formula means.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+use RattleIntegers.Integer as int
+from RattleIntegers.Integer use
+    eqb_ℤ, ltb_ℤ, magnitude, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.br_rules.types use
+    Abs, Add, Bin, Div, Max, Min, Mod, Mul, Neg, Num, Sub, X, formula-Expr as Expr, formula-Op as Op
+from native.Bool use leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Small : ℤ → Type 0
+Small n = magnitude n ≤ 1_000_000_000_000
+
+abbrev pub Within : Option ℤ → Type 0
+Within none = Unit
+Within (some n) = Small n
+
+-- Nothing, if it is further from zero than 10^12.
+abbrev pub limited : ℤ → Option ℤ
+limited n = cond (leb (magnitude n) 1_000_000_000_000) (some n) none
+
+-- As in Python, the quotient rounds down and the remainder has the divisor's sign.
+-- `proofs/Division.antt` shows that, and that `b * floor_div a b + floor_mod a b ≡ a`.
+abbrev pub floor_div : ℤ → ℤ → ℤ
+floor_div a (pos n) = int.floor_div a n
+floor_div a (negsuc n) = int.floor_div (neg_ℤ a) (suc n)
+
+abbrev pub modulo : ℤ → ℤ → ℤ
+modulo a b = pos (int.modulo a (magnitude b))
+
+abbrev pub floor_mod : ℤ → ℤ → ℤ
+floor_mod a (pos n) = modulo a (pos n)
+floor_mod a (negsuc n) = neg_ℤ (modulo (neg_ℤ a) (negsuc n))
+
+abbrev pub unless_zero : ℤ → Option ℤ → Option ℤ
+unless_zero b it = cond (eqb_ℤ b (pos 0)) none it
+
+abbrev pub apply : Op → ℤ → ℤ → Option ℤ
+apply Add a b = limited (a +ℤ b)
+apply Sub a b = limited (a -ℤ b)
+apply Mul a b = limited (a *ℤ b)
+apply Div a b = unless_zero b (limited (floor_div a b))
+apply Mod a b = unless_zero b (limited (floor_mod a b))
+apply Min a b = limited (cond (ltb_ℤ b a) b a)
+apply Max a b = limited (cond (ltb_ℤ a b) b a)
+
+abbrev pub then : Option ℤ → (ℤ → Option ℤ) → Option ℤ
+then none _ = none
+then (some n) next = next n
+
+abbrev pub value : Expr → ℤ → Option ℤ
+value X x = limited x
+value (Num n) _ = limited n
+value (Neg e) x = then (value e x) λ a. limited (neg_ℤ a)
+value (Abs e) x = then (value e x) λ a. limited (pos (magnitude a))
+value (Bin op e f) x = then (value e x) λ a. then (value f x) λ b. apply op a b
+
+-- How many of the cases `(x, y)` have the value `y` at `x`. Nothing, if there is no value at one.
+abbrev pub counted : Option ℤ → ℤ → Option ℕ → Option ℕ
+counted none _ _ = none
+counted (some _) _ none = none
+counted (some n) y (some count) = some (cond (eqb_ℤ n y) 1 0 + count)
+
+abbrev pub grade : Expr → List (ℤ × ℤ) → Option ℕ
+grade _ [] = some 0
+grade e (case ∷ rest) = counted (value e case.0) case.1 (grade e rest)

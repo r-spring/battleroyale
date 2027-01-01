@@ -1,0 +1,14 @@
+#!/bin/bash
+# Proves crates of this folder and runs their tests, in a capped container. Usage: tools/prove CRATE..
+# The volume `rattle-prover` holds r-spring/vizmancer-core with its builder (build/vz), the compiler and the proved library.
+# tools/remote runs its one argument as a command on the machine with Docker. To use this machine: BR_REMOTE="bash -c".
+# Runs take turns, so several may be started at once.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ ! -f tools/LOCAL.md ] || echo "note: read tools/LOCAL.md. Never run ssh yourself, use tools/remote \"COMMAND\"." >&2
+[ $# -gt 0 ] || { echo "usage: tools/prove CRATE.." >&2; exit 2; }
+for c; do [[ $c =~ ^br_[a-z0-9_]+$ && -f $c/CRATE.txt ]] || { echo "no crate $c" >&2; exit 2; }; done
+all=(br_*/)
+job="set -e; base64 -d > /tmp/in.tgz; exec 5> /work/.br-lock; flock 5; cd /work/core; rm -rf br_*; tar -xzf /tmp/in.tgz --no-same-owner; export HOME=/work/home VZ_MEM_GB=12; build/vz test $*"
+tar -cz "${all[@]}" | base64 -w0 | ${BR_REMOTE:-tools/remote} \
+  "docker run --rm -i --network none --cpuset-cpus 3-7 --cpu-shares 128 --memory 14g --memory-swap 14g --oom-score-adj 1000 -v rattle-prover:/work rust:1.89 bash -c \"$job\""

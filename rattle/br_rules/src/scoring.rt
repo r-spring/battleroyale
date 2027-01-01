@@ -1,0 +1,62 @@
+//! Points, as `pointsFor` gives them for a formula match.
+
+ghost { use Rattle.br_rules.specs.Scoring as spec };
+
+/// What one fighter did in a round.
+#[derive(Clone, Copy)]
+pub struct Counts {
+    /// It has an entry, and isn't disqualified.
+    pub entered: bool,
+    pub first_round: bool,
+    pub passed: u32,
+    pub cases: u32,
+    pub blocks: u32,
+    pub repairs: u32,
+    pub copies: u32,
+    pub hits_taken: u32,
+    pub hits_landed: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Points {
+    pub quality: u32,
+    pub defense: u32,
+    pub offense: u32,
+    pub adaptation: u32,
+    pub total: u32,
+}
+
+pub fn points(c: Counts) -> Points
+    ensures { result ≡ spec.points c }
+    ensures bounded {
+        result.quality ≤ 50 × result.defense ≤ 20 × result.offense ≤ 20 × result.adaptation ≤ 10
+        × (result.total ≡ result.quality + result.defense + result.offense + result.adaptation)
+        × result.total ≤ 100
+    }
+    ensures rounded {
+        c.entered ≡ true → 0 < c.passed → c.passed ≤ c.cases
+        → result.quality ≡ (100 * c.passed + c.cases) / (2 * c.cases)
+    }
+    ensures ineligible {
+        c.entered ≡ false ⊎ c.passed ≡ 0 ⊎ c.cases ≡ 0 → result.total ≡ 0
+    }
+{
+    if !c.entered || c.passed == 0 || c.cases == 0 {
+        return Points { quality: 0, defense: 0, offense: 0, adaptation: 0, total: 0 };
+    }
+    let (passed, cases) = (c.passed as u64, c.cases as u64);
+    let (blocks, repairs) = (c.blocks as u64, c.repairs as u64);
+    // To the nearest, and a half up, as `Math.round`.
+    let quality = at_most((100 * passed + cases) / (2 * cases), 50);
+    let defense = at_most(12 + 4 * blocks + 3 * repairs - at_most(3 * c.hits_taken as u64, 12) as u64, 20);
+    let offense = at_most(7 * c.hits_landed as u64 + 2 * c.copies as u64, 20);
+    let unhurt = if !c.first_round && c.hits_taken == 0 { 2 } else { 0 };
+    let adaptation = at_most(5 * repairs + 3 * blocks + unhurt, 10);
+    Points { quality, defense, offense, adaptation, total: quality + defense + offense + adaptation }
+}
+
+fn at_most(n: u64, most: u32) -> u32
+    ensures { result ≡ min n most }
+{
+    if n < most as u64 { n as u32 } else { most }
+}

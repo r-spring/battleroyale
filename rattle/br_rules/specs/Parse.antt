@@ -1,0 +1,47 @@
+-- What reading a formula uses up. Which texts are formulas is tested, and not stated here.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.br_rules.types use
+    Abs, Bin, Neg, Num, X, formula-Expr as Expr, parse-Rest as Rest
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+
+abbrev pub size : Expr → ℕ
+size X = 1
+size (Num _) = 1
+size (Neg e) = size e + 1
+size (Abs e) = size e + 1
+size (Bin _ e f) = size e + size f + 1
+
+abbrev pub Bounded : List ℕ → Option Expr → Type 0
+Bounded _ none = Unit
+Bounded text (some e) = length text ≤ 160 × size e ≤ 64
+
+abbrev pub Graded : List ℕ → (cases : ℕ) → Option ℕ → Type 0
+Graded _ _ none = Unit
+Graded text cases (some count) = length text ≤ 160 × count ≤ cases
+
+-- ---- For the parser's own functions
+
+-- `after` is what is left of `before`.
+abbrev pub Ate : Rest → Option Rest → Type 0
+Ate _ none = Unit
+Ate before (some after) =
+    length after.text.now < length before.text.now × after.nodes ≤ before.nodes
+
+abbrev pub Spent : Rest → ℕ → Option Rest → Type 0
+Spent _ _ none = Unit
+Spent before nodes (some after) =
+    length after.text.now ≤ length before.text.now × after.nodes + nodes ≤ before.nodes
+
+abbrev pub Read : Rest → Option (Expr × Rest) → Type 0
+Read _ none = Unit
+Read before (some (e, after)) =
+    length after.text.now < length before.text.now × size e + after.nodes ≤ before.nodes
+
+-- As `Read`, where a node has been paid for.
+abbrev pub Took : Rest → Option (Expr × Rest) → Type 0
+Took _ none = Unit
+Took before (some (e, after)) =
+    length after.text.now < length before.text.now × size e + after.nodes ≤ before.nodes + 1

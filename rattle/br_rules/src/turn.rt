@@ -1,0 +1,197 @@
+//! What happens when all players move at once. A seat is a position in the list of players, from 0.
+
+use crate::parse::grade_text;
+
+ghost { use Rattle.br_rules.specs.Turn as spec };
+
+#[derive(Drop)]
+pub struct Player {
+    pub text: Vec<u8>,
+    /// Its entry from before the last jam that hit it.
+    pub backup: Vec<u8>,
+    /// A jam hit it in the last turn.
+    pub hit: bool,
+    /// It can't move, nor be chosen.
+    pub out: bool,
+}
+
+#[derive(Drop)]
+pub enum Move {
+    /// No move, or one that couldn't be read.
+    Pass,
+    Write(Vec<u8>),
+    Jam(usize),
+    Copy(usize),
+    Restore,
+    Guard,
+}
+
+/// What came of a move.
+#[derive(Clone, Copy)]
+pub enum Action {
+    Out,
+    /// The move wasn't allowed, so nothing came of it.
+    Miss,
+    Write,
+    Jam(usize),
+    Copy(usize),
+    Restore,
+    Guard,
+}
+
+/// A player after the turn.
+#[derive(Drop)]
+pub struct Row {
+    pub text: Vec<u8>,
+    pub backup: Vec<u8>,
+    pub action: Action,
+    pub hit: bool,
+    /// Its own jam hit.
+    pub landed: bool,
+    /// How many jams its guard stopped.
+    pub blocked: usize,
+    /// How many examples its entry meets.
+    pub passed: usize,
+}
+
+/// Each player after all of them move at once. A move that is missing counts as `Pass`.
+/// Jams come last, so they change what the other moves leave.
+pub fn turn(players: &[Player], moves: &[Move], cases: &[(i64, i64)]) -> Vec<Row>
+    ensures { length result ≡ length players.now }
+    ensures out { spec.OutKeeps players.now result }
+    ensures guard { spec.GuardKeeps players.now moves.now result }
+    ensures once { spec.HitOnce players.now moves.now result }
+    ensures one_lands { spec.OneLands result }
+    ensures jams_hit { spec.LandedHits result }
+    ensures passes { spec.PassesWithin (length cases.now) result }
+{
+    let mut plans = Vec::new();
+    let mut seat = 0;
+    while seat < players.len() {
+        plans.push(plan(players, moves, seat, cases));
+        seat += 1;
+    }
+    let mut rows = Vec::new();
+    let mut seat = 0;
+    while seat < players.len() {
+        rows.push(settle(&players[seat], &plans, seat, cases));
+        seat += 1;
+    }
+    rows
+}
+
+/// A player's entry before any jam, and what a jam would make of it.
+#[derive(Drop)]
+struct Plan {
+    action: Action,
+    text: Vec<u8>,
+    jammed: Option<Vec<u8>>,
+}
+
+fn plan(players: &[Player], moves: &[Move], seat: usize, cases: &[(i64, i64)]) -> Plan
+    requires { seat < length players.now }
+    ensures { spec.Plans players.now moves.now seat result }
+{
+    let (action, text) = choose(players, moves, seat, cases);
+    let jammed = match action {
+        Action::Out | Action::Guard => None,
+        _ => jam(&text, cases),
+    };
+    Plan { action, text, jammed }
+}
+
+fn choose(players: &[Player], moves: &[Move], seat: usize, cases: &[(i64, i64)]) -> (Action, Vec<u8>)
+    requires { seat < length players.now }
+    ensures { spec.Chooses players.now moves.now seat result.0 result.1 }
+{
+    let me = &players[seat];
+    if me.out {
+        return (Action::Out, me.text.clone());
+    }
+    match moves.get(seat) {
+        Some(Move::Write(text)) => {
+            let text = text.trim_ascii();
+            if grade_text(text, cases).is_some() {
+                return (Action::Write, text.to_vec());
+            }
+        }
+        Some(Move::Jam(target)) => {
+            if rival(players, seat, *target).is_some() {
+                return (Action::Jam(*target), me.text.clone());
+            }
+        }
+        Some(Move::Copy(target)) => {
+            if let Some(rival) = rival(players, seat, *target) {
+                return (Action::Copy(*target), rival.text.clone());
+            }
+        }
+        Some(Move::Restore) => {
+            if me.hit && !me.backup.is_empty() {
+                return (Action::Restore, me.backup.clone());
+            }
+        }
+        Some(Move::Guard) => return (Action::Guard, me.text.clone()),
+        Some(Move::Pass) | None => {}
+    }
+    (Action::Miss, me.text.clone())
+}
+
+/// Another player who is still in, and has an entry.
+fn rival(players: &[Player], seat: usize, target: usize) -> Option<&Player>
+    ensures { spec.Rival players.now seat target result }
+{
+    if target == seat {
+        return None;
+    }
+    let rival = players.get(target)?;
+    if rival.out || rival.text.is_empty() { None } else { Some(rival) }
+}
+
+/// `None` if the result would be no formula, as when it gets too long.
+fn jam(text: &[u8], cases: &[(i64, i64)]) -> Option<Vec<u8>>
+    ensures { (new : List ℕ) → result ≡ Some new → new ≡ spec.jammed text.now }
+{
+    let mut new = Vec::new();
+    new.push(b'(');
+    new.extend_from_slice(text);
+    new.extend_from_slice(b") + 1");
+    grade_text(&new, cases)?;
+    Some(new)
+}
+
+fn settle(me: &Player, plans: &[Plan], seat: usize, cases: &[(i64, i64)]) -> Row
+    requires { seat < length plans.now }
+    ensures { spec.Settles me.now plans.now seat (length cases.now) result }
+{
+    let plan = &plans[seat];
+    let jams = count_jams(plans, seat);
+    let blocked = match plan.action {
+        Action::Guard => jams,
+        _ => 0,
+    };
+    // Only the first of several jams lands.
+    let landed = match plan.action {
+        Action::Jam(target) => {
+            target < plans.len() && plans[target].jammed.is_some() && count_jams(&plans[..seat], target) == 0
+        }
+        _ => false,
+    };
+    let (text, backup, hit) = match &plan.jammed {
+        Some(new) if jams > 0 => (new.clone(), plan.text.clone(), true),
+        _ => (plan.text.clone(), me.backup.clone(), false),
+    };
+    let passed = grade_text(&text, cases).unwrap_or(0);
+    Row { text, backup, action: plan.action, hit, landed, blocked, passed }
+}
+
+fn count_jams(plans: &[Plan], target: usize) -> usize
+    ensures { result ≡ spec.jams plans.now target }
+{
+    let mut count = 0;
+    for plan in plans {
+        if let Action::Jam(at) = plan.action && at == target {
+            count += 1;
+        }
+    }
+    count
+}

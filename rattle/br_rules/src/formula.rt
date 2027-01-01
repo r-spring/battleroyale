@@ -1,0 +1,111 @@
+//! Formulas in `x`, what they mean, and how many examples they meet.
+
+ghost { use Rattle.br_rules.specs.Formula as spec };
+
+/// No value, nor any step on the way to it, may be further from zero.
+pub const LIMIT: i128 = 1_000_000_000_000;
+
+#[derive(Clone, Copy)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+    /// Rounds down, as `//` in Python.
+    Div,
+    /// Has the divisor's sign, as `%` in Python.
+    Mod,
+    Min,
+    Max,
+}
+
+#[derive(Drop)]
+pub enum Expr {
+    X,
+    Num(i64),
+    Neg(Box<Expr>),
+    Abs(Box<Expr>),
+    Bin(Op, Box<Expr>, Box<Expr>),
+}
+
+/// The formula's value at `x`. `None` if any step, or `x` itself, leaves ±10^12, or one divides by zero.
+pub fn value(formula: &Expr, x: i64) -> Option<i64>
+    ensures { result ≡ spec.value formula.now x }
+    ensures within { spec.Within result }
+{
+    match formula {
+        Expr::X => limited(x as i128),
+        Expr::Num(n) => limited(*n as i128),
+        Expr::Neg(inner) => {
+            let a = value(inner, x)?;
+            limited(-(a as i128))
+        }
+        Expr::Abs(inner) => {
+            let a = value(inner, x)? as i128;
+            limited(if a < 0 { -a } else { a })
+        }
+        Expr::Bin(op, left, right) => {
+            let a = value(left, x)?;
+            let b = value(right, x)?;
+            apply(*op, a as i128, b as i128)
+        }
+    }
+}
+
+fn limited(n: i128) -> Option<i64>
+    ensures { result ≡ spec.limited n }
+    ensures within { spec.Within result }
+{
+    if -LIMIT <= n && n <= LIMIT { Some(n as i64) } else { None }
+}
+
+fn apply(op: Op, a: i128, b: i128) -> Option<i64>
+    requires { spec.Small a × spec.Small b }
+    ensures { result ≡ spec.apply op a b }
+    ensures within { spec.Within result }
+{
+    match op {
+        Op::Add => limited(a + b),
+        Op::Sub => limited(a - b),
+        Op::Mul => limited(a * b),
+        Op::Div => if b == 0 { None } else { limited(floor_div(a, b)) },
+        Op::Mod => if b == 0 { None } else { limited(floor_mod(a, b)) },
+        Op::Min => limited(if b < a { b } else { a }),
+        Op::Max => limited(if a < b { b } else { a }),
+    }
+}
+
+fn floor_div(a: i128, b: i128) -> i128
+    requires { spec.Small a × spec.Small b × b ≢ pos 0 }
+    ensures { result ≡ spec.floor_div a b }
+{
+    let (a, b) = if b < 0 { (-a, -b) } else { (a, b) };
+    if a < 0 { -1 - (-1 - a) / b } else { a / b }
+}
+
+fn floor_mod(a: i128, b: i128) -> i128
+    requires { spec.Small a × spec.Small b × b ≢ pos 0 }
+    ensures { result ≡ spec.floor_mod a b }
+{
+    if b < 0 { -modulo(-a, -b) } else { modulo(a, b) }
+}
+
+fn modulo(a: i128, b: i128) -> i128
+    requires { spec.Small a × spec.Small b × pos 0 <ℤ b }
+    ensures { result ≡ spec.modulo a b }
+{
+    if a < 0 { b - 1 - (-1 - a) % b } else { a % b }
+}
+
+/// How many of the `(x, y)` examples the formula meets. `None` if it has no value at one of them.
+pub fn grade(formula: &Expr, cases: &[(i64, i64)]) -> Option<usize>
+    ensures { result ≡ spec.grade formula.now cases.now }
+    ensures bounded { (count : ℕ) → result ≡ Some count → count ≤ length cases.now }
+{
+    let mut count = 0;
+    for &(x, y) in cases {
+        if value(formula, x)? == y {
+            count += 1;
+        }
+    }
+    Some(count)
+}

@@ -1,0 +1,111 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.br_rules.crate.given use
+    formula-grade-given, parse-extreme-given, parse-number-given, parse-product-given,
+    parse-skip_spaces-given, parse-sum-given, turn-count_jams-given, turn-turn-given
+use Rattle.br_rules.specs.Formula as formula
+from Rattle.br_rules.specs.Parse use Read, size
+from Rattle.br_rules.specs.Turn use At, Plans, Settles, jams
+from Rattle.br_rules.types use
+    formula-Expr as Expr, formula-Op as Op, parse-Rest as Rest, turn-Plan as Plan,
+    turn-Player as Player, turn-Row as Row
+from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Recursion
+
+abbrev pub formula-Expr-impl-Drop-drop-size : Expr → ℕ
+formula-Expr-impl-Drop-drop-size = size
+
+abbrev pub formula-value-size : RefValue Expr → ℤ → ℕ
+formula-value-size e _ = size e.now
+
+-- A call either has less text, or stands lower in the grammar.
+abbrev pub parse-factor-size : Rest → ℕ
+parse-factor-size rest = 4 * length rest.text.now
+
+abbrev pub parse-product-size : Rest → ℕ
+parse-product-size rest = 4 * length rest.text.now + 1
+
+abbrev pub parse-sum-size : Rest → ℕ
+parse-sum-size rest = 4 * length rest.text.now + 2
+
+abbrev pub parse-extreme-size : Op → Rest → ℕ
+parse-extreme-size _ rest = 4 * length rest.text.now
+
+-- ---- Loops
+
+abbrev pub plus : ℕ → Option ℕ → Option ℕ
+plus _ none = none
+plus n (some m) = some (n + m)
+
+abbrev pub formula-grade {𝓁} : formula-grade-given {𝓁, _}
+formula-grade = record {
+  loop-x = λ now.
+      (formula.grade now.formula.now now.cases.now
+        ≡ plus now.count (formula.grade now.formula.now now.x-iterator))
+      × (now.count + length now.x-iterator ≤ length now.cases.now);
+}
+
+abbrev pub parse-skip_spaces {𝓁} : parse-skip_spaces-given {𝓁, _}
+parse-skip_spaces = record {
+  loop-text = λ now. length now.text.now ≤ length now.args.text.now;
+  loop-text-measure = λ now. length now.text;
+}
+
+abbrev pub parse-product {𝓁} : parse-product-given {𝓁, _}
+parse-product = record {
+  loop-rest = λ now. Read now.args.rest (some (now.left, now.rest));
+  loop-rest-measure = λ now. length now.rest.text.now;
+}
+
+abbrev pub parse-sum {𝓁} : parse-sum-given {𝓁, _}
+parse-sum = record {
+  loop-rest = λ now. Read now.args.rest (some (now.left, now.rest));
+  loop-rest-measure = λ now. length now.rest.text.now;
+}
+
+-- An argument after the second costs a node here and none in Python, so `more` of the 3 that were paid are left.
+abbrev pub parse-extreme {𝓁} : parse-extreme-given {𝓁, _}
+parse-extreme = record {
+  loop-more = λ now.
+      length now.rest.text.now < length now.args.rest.text.now
+      × size now.left + now.rest.nodes + now.more ≤ now.args.rest.nodes
+      × now.more ≤ 2;
+  loop-more-measure = λ now. now.more;
+}
+
+abbrev pub parse-number {𝓁} : parse-number-given {𝓁, _}
+parse-number = record {
+  loop-text = λ now.
+      (pos 0 ≤ℤ now.n) × (now.n ≤ℤ pos 1_000_000_000_009)
+      × length now.text.now < length now.args.rest.text.now;
+  loop-text-measure = λ now. length now.text;
+}
+
+abbrev pub turn-turn {𝓁} : turn-turn-given {𝓁, _}
+turn-turn = record {
+  loop-seat = λ now.
+      (length now.plans ≡ now.seat) × (now.seat ≤ length now.players.now)
+      × ((i : ℕ) (plan : Plan) → At now.plans i plan
+          → Plans now.players.now now.moves.now i plan);
+  loop-seat-measure = λ now. length now.players - now.seat;
+  loop-seat-2 = λ now.
+      (length now.rows ≡ now.seat) × (now.seat ≤ length now.players.now)
+      × ((i : ℕ) (row : Row) → At now.rows i row
+          → (me : Player) × At now.players.now i me
+            × Settles me now.plans i (length now.cases.now) row);
+  loop-seat-2-measure = λ now. length now.players - now.seat;
+}
+
+abbrev pub turn-count_jams {𝓁} : turn-count_jams-given {𝓁, _}
+turn-count_jams = record {
+  loop-plan = λ now.
+      (now.count + jams now.plan-iterator now.target ≡ jams now.plans.now now.target)
+      × (now.count + length now.plan-iterator ≤ length now.plans.now);
+}

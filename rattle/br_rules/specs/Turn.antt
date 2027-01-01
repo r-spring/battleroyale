@@ -1,0 +1,128 @@
+-- What a turn may do to the players' entries.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.br_rules.types use
+    Copy, Guard, Jam, Miss, Out, Pass, Restore, Write, turn-Action as Action, turn-Move as Move,
+    turn-Plan as Plan, turn-Player as Player, turn-Row as Row
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub At : {A : Type 0} → List A → ℕ → A → Type 0
+At list seat it = get_elem? list seat ≡ some it
+
+-- `(text) + 1`
+abbrev pub jammed : List ℕ → List ℕ
+jammed text = [ 40 ] ++ text ++ [ 41, 32, 43, 32, 49 ]
+
+-- `text` is a player's entry before any jam, if `action` came of its move.
+abbrev pub Entry : List Player → List Move → ℕ → Action → List ℕ → Type 0
+Entry players moves seat action text =
+    (me : Player) × At players seat me
+    × elim action [
+        | Out ↦ (me.out ≡ true) × (text ≡ me.text)
+        | Miss ↦ (me.out ≡ false) × ¬ At moves seat Guard × (text ≡ me.text)
+        | Write ↦
+            (me.out ≡ false)
+            × ((sent before after : List ℕ) × At moves seat (Write sent)
+                × (sent ≡ before ++ (text ++ after)))
+        | Jam target ↦
+            (me.out ≡ false) × At moves seat (Jam target) × (text ≡ me.text)
+            × ((rival : Player) × At players target rival × (rival.out ≡ false) × target ≢ seat)
+        | Copy target ↦
+            (me.out ≡ false) × At moves seat (Copy target)
+            × ((rival : Player) × At players target rival × (rival.out ≡ false) × target ≢ seat
+                × (text ≡ rival.text))
+        | Restore ↦
+            (me.out ≡ false) × (me.hit ≡ true) × At moves seat Restore × (text ≡ me.backup)
+        | Guard ↦ (me.out ≡ false) × At moves seat Guard × (text ≡ me.text)
+      ]
+
+-- A player who is out keeps its entry.
+abbrev pub OutKeeps : List Player → List Row → Type 0
+OutKeeps players rows =
+    (seat : ℕ) (me : Player) (row : Row)
+    → At players seat me → At rows seat row → me.out ≡ true
+    → (row.action ≡ Out) × (row.text ≡ me.text) × (row.backup ≡ me.backup) × (row.hit ≡ false)
+
+-- No jam changes the entry of a player who guards.
+abbrev pub GuardKeeps : List Player → List Move → List Row → Type 0
+GuardKeeps players moves rows =
+    (seat : ℕ) (me : Player) (row : Row)
+    → At players seat me → At rows seat row → me.out ≡ false → At moves seat Guard
+    → (row.action ≡ Guard) × (row.text ≡ me.text) × (row.backup ≡ me.backup) × (row.hit ≡ false)
+
+-- An entry is what the player's own move left, or that with one jam, and then the backup is the former.
+abbrev pub HitOnce : List Player → List Move → List Row → Type 0
+HitOnce players moves rows =
+    (seat : ℕ) (row : Row) → At rows seat row
+    → ((row.hit ≡ false) × Entry players moves seat row.action row.text)
+      ⊎ ((row.hit ≡ true) × (row.text ≡ jammed row.backup)
+          × Entry players moves seat row.action row.backup)
+
+-- At most one of the jams at a player lands.
+abbrev pub OneLands : List Row → Type 0
+OneLands rows =
+    (i j target : ℕ) (a b : Row)
+    → At rows i a → At rows j b → a.landed ≡ true → b.landed ≡ true
+    → a.action ≡ Jam target → b.action ≡ Jam target → i ≡ j
+
+-- A jam that lands has hit its target.
+abbrev pub LandedHits : List Row → Type 0
+LandedHits rows =
+    (seat target : ℕ) (row : Row)
+    → At rows seat row → row.landed ≡ true → row.action ≡ Jam target
+    → (victim : Row) × At rows target victim × (victim.hit ≡ true)
+
+abbrev pub PassesWithin : (cases : ℕ) → List Row → Type 0
+PassesWithin cases rows = (seat : ℕ) (row : Row) → At rows seat row → row.passed ≤ cases
+
+-- ---- For the turn's own functions
+
+abbrev pub Chooses : List Player → List Move → ℕ → Action → List ℕ → Type 0
+Chooses players moves seat action text =
+    Entry players moves seat action text
+    × ((me : Player) → At players seat me → me.out ≡ true → action ≡ Out)
+    × ((me : Player) → At players seat me → me.out ≡ false → At moves seat Guard → action ≡ Guard)
+
+abbrev pub Rival : List Player → (seat target : ℕ) → Option (RefValue Player) → Type 0
+Rival _ _ _ none = Unit
+Rival players seat target (some rival) =
+    At players target rival.now × (rival.now.out ≡ false) × target ≢ seat
+
+-- Whether a jam can change the entry.
+abbrev pub is_open : Action → Bool
+is_open Out = false
+is_open Guard = false
+is_open _ = true
+
+abbrev pub Plans : List Player → List Move → ℕ → Plan → Type 0
+Plans players moves seat plan =
+    Chooses players moves seat plan.action plan.text
+    × ((new : List ℕ) → plan.jammed ≡ some new
+        → (new ≡ jammed plan.text) × (is_open plan.action ≡ true))
+
+abbrev pub aims : Action → ℕ → ℕ
+aims (Jam at) target = cond (eqb at target) 1 0
+aims _ _ = 0
+
+-- How many jams there are at `target`.
+abbrev pub jams : List Plan → ℕ → ℕ
+jams [] _ = 0
+jams (plan ∷ rest) target = aims plan.action target + jams rest target
+
+abbrev pub Settles : Player → List Plan → ℕ → (cases : ℕ) → Row → Type 0
+Settles me plans seat cases row =
+    (plan : Plan) × At plans seat plan × (row.action ≡ plan.action) × row.passed ≤ cases
+    × (((row.hit ≡ false) × (row.text ≡ plan.text) × (row.backup ≡ me.backup)
+          × ((jams plans seat ≡ 0) ⊎ (plan.jammed ≡ none)))
+        ⊎ ((row.hit ≡ true) × (plan.jammed ≡ some row.text) × (row.backup ≡ plan.text)))
+    × (row.landed ≡ true
+        → (target : ℕ) × (row.action ≡ Jam target) × (jams (take seat plans) target ≡ 0)
+          × ((victim : Plan) × (new : List ℕ) × At plans target victim
+              × (victim.jammed ≡ some new)))
