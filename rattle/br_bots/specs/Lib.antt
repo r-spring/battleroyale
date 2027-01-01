@@ -1,0 +1,35 @@
+-- What a bot may do, by the rules of `br_rules.turn`.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.br_rules.types use
+    Copy, Guard, Jam, Pass, Restore, Write, turn-Move as Move, turn-Player as Player
+from native.List use get_elem?, length
+from std.Bool use false, true
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub At : List Player → ℕ → Player → Type 0
+At players seat it = get_elem? players seat ≡ some it
+
+-- Another player who is in, and has an entry.
+abbrev pub Rival : List Player → (seat target : ℕ) → Type 0
+Rival players seat target =
+    (target ≢ seat) × ((it : Player) × At players target it × (it.out ≡ false) × (0 < length it.text))
+
+abbrev pub Fits : List ℕ → Type 0
+Fits text = (0 < length text) × (length text ≤ 160)
+
+-- A player who is in moves, and the move doesn't miss. That a text is a formula is tested, and not stated here.
+abbrev pub Legal : List Player → ℕ → Move → Type 0
+Legal players seat Pass = (me : Player) → At players seat me → me.out ≡ true
+Legal players seat move = (me : Player) × At players seat me × (me.out ≡ false)
+    × elim move [
+        | Pass ↦ ⊥
+        | Write text ↦ Fits text
+        | Jam target ↦ Rival players seat target
+        | Copy target ↦ Rival players seat target
+        | Restore ↦ (me.hit ≡ true) × (0 < length me.backup)
+        | Guard ↦ Unit
+      ]

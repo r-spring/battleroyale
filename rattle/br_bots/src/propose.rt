@@ -1,0 +1,133 @@
+//! A bot's own formula. It tries some short ones, and each with a scale and an offset that two examples give.
+
+use br_rules::formula::value;
+use br_rules::parse::{grade_text, parse};
+use br_wire::Persona;
+
+use crate::random::Random;
+
+const SIMPLE: [&[u8]; 5] = [b"x", b"x * x", b"abs(x)", b"x * (x + 1) // 2", b"x * (x - 1) // 2"];
+/// `#` stands for a number from 2 to 9, and `@` for one less.
+const FORMS: [&[u8]; 7] =
+    [b"x // #", b"x % #", b"max(x, #)", b"min(x, #)", b"(x + @) // #", b"x + x // #", b"x - x // #"];
+const ALL: usize = 61;
+
+#[derive(Drop)]
+struct Best {
+    text: Vec<u8>,
+    score: usize,
+    ghost fits: { specs.Fits text },
+}
+
+pub fn propose(cases: &[(i64, i64)], is_first_turn: bool, persona: Persona, random: &mut Random) -> Vec<u8>
+    ensures { specs.Fits result }
+{
+    let mut best = Best { text: b"0".to_vec(), score: 0 };
+    best.consider(b"0", cases);
+    best.consider(b"x", cases);
+    for (_, y) in cases {
+        best.consider(y.to_string().as_bytes(), cases);
+    }
+    if is_first_turn {
+        // An opening is played in haste.
+        let opening: &[u8] = match persona {
+            Persona::Speedrunner => b"x",
+            Persona::Fortress => b"abs(x)",
+            Persona::Saboteur => b"x % 3",
+            Persona::Spy => b"x * x",
+        };
+        best.consider_lines(opening, cases);
+        for _ in 0..5 {
+            best.consider_lines(&template(random.below(ALL)), cases);
+        }
+    } else {
+        for i in 0..ALL {
+            best.consider_lines(&template(i), cases);
+        }
+    }
+    best.text
+}
+
+fn template(i: usize) -> Vec<u8>
+    requires { i < 61 }
+{
+    if i < 5 {
+        return SIMPLE[i].to_vec();
+    }
+    let n = 2 + ((i - 5) / 7) as u8;
+    let mut text = Vec::new();
+    for c in FORMS[(i - 5) % 7] {
+        text.push(match *c {
+            b'#' => b'0' + n,
+            b'@' => b'0' + n - 1,
+            c => c,
+        });
+    }
+    text
+}
+
+impl Best {
+    /// Meeting more examples is better. Among equals the shorter one is, and then the first in the alphabet.
+    fn consider(&mut self, text: &[u8], cases: &[(i64, i64)]) {
+        let Some(score) = grade_text(text, cases) else { return };
+        if text.is_empty() || score < self.score {
+            return;
+        }
+        let now = self.text.as_slice();
+        if score > self.score || text.len() < now.len() || (text.len() == now.len() && text < now) {
+            *self = Best { text: text.to_vec(), score };
+        }
+    }
+
+    /// Considers the term, and `factor * term + offset` for the lines through two of the examples.
+    fn consider_lines(&mut self, term: &[u8], cases: &[(i64, i64)]) {
+        self.consider(term, cases);
+        let Some(formula) = parse(term) else { return };
+        let mut points = Vec::new();
+        for (x, y) in cases {
+            let Some(a) = value(&formula, *x) else { return };
+            points.push((a, *y));
+        }
+        let mut left: usize = 4;
+        for from in &points {
+            if left == 0 {
+                return;
+            }
+            left -= 1;
+            for to in &points {
+                if let Some((factor, offset)) = line(*from, *to) {
+                    self.consider(&scaled(term, factor, offset), cases);
+                }
+            }
+        }
+    }
+}
+
+/// The factor and the offset of the line through both points, if they are whole numbers.
+fn line(from: (i64, i64), to: (i64, i64)) -> Option<(i64, i64)> {
+    let run = to.0.checked_sub(from.0)?;
+    let rise = to.1.checked_sub(from.1)?;
+    // `None` also if `run` is 0.
+    if rise.checked_rem(run)? != 0 {
+        return None;
+    }
+    let factor = rise.checked_div(run)?;
+    Some((factor, from.1.checked_sub(factor.checked_mul(from.0)?)?))
+}
+
+fn scaled(term: &[u8], factor: i64, offset: i64) -> Vec<u8> {
+    let mut text = Vec::new();
+    if factor == 1 {
+        text.extend_from_slice(term);
+    } else {
+        text.extend_from_slice(factor.to_string().as_bytes());
+        text.extend_from_slice(b" * (");
+        text.extend_from_slice(term);
+        text.push(b')');
+    }
+    if offset != 0 {
+        text.extend_from_slice(if offset > 0 { b" + " } else { b" - " });
+        text.extend_from_slice(offset.unsigned_abs().to_string().as_bytes());
+    }
+    text
+}

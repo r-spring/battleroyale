@@ -1,0 +1,184 @@
+//! How each value is written, and read back.
+
+ghost { use Rattle.br_wire.specs.Read as spec };
+
+pub trait Wire: Drop {
+    /// Takes a value off the front of a line.
+    ghost read: { List ℕ → Option (Self × List ℕ) };
+
+    fn put(&self, out: &mut Vec<u8>)
+        ensures { spec.Puts read self.now out.old out.new };
+
+    fn get(from: &[u8]) -> Option<(Self, &[u8])>
+        ensures { spec.seen result ≡ read from.now };
+}
+
+/// One line, without its newline.
+pub fn write<T: Wire>(it: &T) -> Vec<u8>
+    ensures reads_back { spec.line T-Wire.read result ≡ Some it.now }
+    ensures reads_back_cr { spec.line T-Wire.read (result ++ [ 13 ]) ≡ Some it.now }
+    ensures one_line { spec.Plain result }
+{
+    let mut out = Vec::new();
+    it.put(&mut out);
+    out
+}
+
+/// A terminal may have put a carriage return at the end.
+pub fn read<T: Wire>(line: &[u8]) -> Option<T>
+    ensures { result ≡ spec.line T-Wire.read line.now }
+{
+    match T::get(line)? {
+        (it, [] | [b'\r']) => Some(it),
+        _ => None,
+    }
+}
+
+fn put_digits(n: u64, out: &mut Vec<u8>)
+    ensures { spec.Digits n out.old out.new }
+{
+    if n >= 10 {
+        put_digits(n / 10, out);
+    }
+    out.push(b'0' + (n % 10) as u8);
+}
+
+impl Wire for u64 {
+    ghost read = { spec.number };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        put_digits(*self, out);
+        out.push(b' ');
+    }
+
+    fn get(from: &[u8]) -> Option<(u64, &[u8])> {
+        let mut n = 0u64;
+        let mut from = from;
+        while let [c, rest @ ..] = from {
+            from = rest;
+            if *c == b' ' {
+                return Some((n, from));
+            }
+            if *c < b'0' || *c > b'9' {
+                return None;
+            }
+            let next = n as u128 * 10 + (*c - b'0') as u128;
+            if next > u64::MAX as u128 {
+                return None;
+            }
+            n = next as u64;
+        }
+        None
+    }
+}
+
+impl Wire for u32 {
+    ghost read = { spec.below 4294967296 };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        (*self as u64).put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(u32, &[u8])> {
+        let (n, rest) = u64::get(from)?;
+        if n <= u32::MAX as u64 { Some((n as u32, rest)) } else { None }
+    }
+}
+
+impl Wire for u8 {
+    ghost read = { spec.below 256 };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        (*self as u64).put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(u8, &[u8])> {
+        let (n, rest) = u64::get(from)?;
+        if n <= u8::MAX as u64 { Some((n as u8, rest)) } else { None }
+    }
+}
+
+impl Wire for usize {
+    ghost read = { spec.number };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        (*self as u64).put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(usize, &[u8])> {
+        let (n, rest) = u64::get(from)?;
+        Some((n as usize, rest))
+    }
+}
+
+/// 0, 1, 2, 3 and so on stand for 0, -1, 1, -2 and so on.
+impl Wire for i64 {
+    ghost read = { spec.signed };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        let n = *self as i128;
+        let folded = if n < 0 { -1 - 2 * n } else { 2 * n };
+        (folded as u64).put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(i64, &[u8])> {
+        let (n, rest) = u64::get(from)?;
+        let half = (n / 2) as i64;
+        Some((if n % 2 == 1 { -1 - half } else { half }, rest))
+    }
+}
+
+impl Wire for bool {
+    ghost read = { spec.flag };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        (if *self { 1u64 } else { 0 }).put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(bool, &[u8])> {
+        match u64::get(from)? {
+            (0, rest) => Some((false, rest)),
+            (1, rest) => Some((true, rest)),
+            _ => None,
+        }
+    }
+}
+
+impl<A: Wire, B: Wire> Wire for (A, B) {
+    ghost read = { spec.also A-Wire.read λ a. spec.also B-Wire.read λ b. spec.give (a, b) };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.put(out);
+        self.1.put(out);
+    }
+
+    fn get(from: &[u8]) -> Option<((A, B), &[u8])> {
+        let (a, rest) = A::get(from)?;
+        let (b, rest) = B::get(rest)?;
+        Some(((a, b), rest))
+    }
+}
+
+impl<T: Wire> Wire for Vec<T> {
+    ghost read = { spec.list T-Wire.read };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u64).put(out);
+        for it in self {
+            it.put(out);
+        }
+    }
+
+    fn get(from: &[u8]) -> Option<(Vec<T>, &[u8])> {
+        let (mut left, mut rest) = u64::get(from)?;
+        // A length can be a lie, so no room is set aside for it.
+        let mut items = Vec::new();
+        while left > 0 {
+            let (it, after) = T::get(rest)?;
+            items.push(it);
+            rest = after;
+            left -= 1;
+        }
+        Some((items, rest))
+    }
+}

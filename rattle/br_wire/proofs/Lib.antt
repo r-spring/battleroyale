@@ -1,0 +1,158 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Back
+
+from Prim.Native.Nat use suc, ℕ, ◌/◌
+use Rattle.br_wire.crate.needs as needs
+from Rattle.br_wire.crate.proofs.Back use
+    all_put, digit_after, done, end_digits, many_next, no_digits, none_next, none_put, one_more, plain_line,
+    prepend_both, reads_back, reads_back_cr, step
+from Rattle.br_wire.specs.Lines use action, aggression, event, persona
+from Rattle.br_wire.specs.Read use Digits, Puts, list, many, number, prepend, seen
+from native.List use length
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Every value is put one field after another.
+
+pub event-impl-Wire-for-Seat-put-returns {𝓁} : needs.event-impl-Wire-for-Seat-put-returns-goal {𝓁}
+event-impl-Wire-for-Seat-put-returns known =
+    step known.put.ensures.value (step known.put-2.ensures.value (step known.put-3.ensures.value (step known.put-4.ensures.value (step known.put-5.ensures.value (step known.put-6.ensures.value (step known.put-7.ensures.value (step known.put-8.ensures.value (done _ _))))))))
+
+pub event-impl-Wire-for-Score-put-returns {𝓁} : needs.event-impl-Wire-for-Score-put-returns-goal {𝓁}
+event-impl-Wire-for-Score-put-returns known =
+    step known.put.ensures.value (step known.put-2.ensures.value (done _ _))
+
+pub event-impl-Wire-for-Points-put-returns {𝓁} : needs.event-impl-Wire-for-Points-put-returns-goal {𝓁}
+event-impl-Wire-for-Points-put-returns known =
+    step known.put.ensures.value (step known.put-2.ensures.value (step known.put-3.ensures.value (step known.put-4.ensures.value (step known.put-5.ensures.value (done _ _)))))
+
+pub game-impl-Wire-for-Match-put-returns {𝓁} : needs.game-impl-Wire-for-Match-put-returns-goal {𝓁}
+game-impl-Wire-for-Match-put-returns known =
+    step known.put.ensures.value (step known.put-2.ensures.value (step known.put-3.ensures.value (step known.put-4.ensures.value (step known.put-5.ensures.value (step known.put-6.ensures.value (step known.put-7.ensures.value (done _ _)))))))
+
+pub read-impl-Wire-for-A-B-put-returns {𝓁} : needs.read-impl-Wire-for-A-B-put-returns-goal {𝓁}
+read-impl-Wire-for-A-B-put-returns _ known =
+    step known.put.ensures.value (step known.put-2.ensures.value (done _ _))
+
+pub event-impl-Wire-for-Event-put-returns {𝓁} : needs.event-impl-Wire-for-Event-put-returns-goal {𝓁}
+event-impl-Wire-for-Event-put-returns known =
+    elim known.match-self.branch [
+      | inl way ↦ subst (λ it. Puts event it known.args.out.old known.args.out.new) (sym way.in-Ready.is)
+          (step way.put.ensures.value (done _ _))
+      | inr (inl way) ↦ subst (λ it. Puts event it known.args.out.old known.args.out.new) (sym way.in-Turn.is)
+          (step way.put-in-Turn.ensures.value (step way.put-in-Turn-2.ensures.value (step way.put-in-Turn-3.ensures.value (step way.put-in-Turn-4.ensures.value (done _ _)))))
+      | inr (inr (inl way)) ↦ subst (λ it. Puts event it known.args.out.old known.args.out.new) (sym way.in-Round.is)
+          (step way.put-in-Round.ensures.value (step way.put-in-Round-2.ensures.value (step way.put-in-Round-3.ensures.value (done _ _))))
+      | inr (inr (inr way)) ↦ subst (λ it. Puts event it known.args.out.old known.args.out.new) (sym way.in-End.is)
+          (step way.put-in-End.ensures.value (done _ _))
+    ]
+
+pub event-impl-Wire-for-Action-put-returns {𝓁} : needs.event-impl-Wire-for-Action-put-returns-goal {𝓁}
+event-impl-Wire-for-Action-put-returns known =
+    elim known.match-self.branch [
+      | inl way ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Out.is)
+          (step way.put.ensures.value (done _ _))
+      | inr (inl way) ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Miss.is)
+          (step way.put-in-Miss.ensures.value (done _ _))
+      | inr (inr (inl way)) ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Write.is)
+          (step way.put-in-Write.ensures.value (done _ _))
+      | inr (inr (inr (inl way))) ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Jam.is)
+          (step way.put-in-Jam.ensures.value (step way.put-in-Jam-2.ensures.value (done _ _)))
+      | inr (inr (inr (inr (inl way)))) ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Copy.is)
+          (step way.put-in-Copy.ensures.value (step way.put-in-Copy-2.ensures.value (done _ _)))
+      | inr (inr (inr (inr (inr (inl way))))) ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Restore.is)
+          (step way.put-in-Restore.ensures.value (done _ _))
+      | inr (inr (inr (inr (inr (inr way))))) ↦ subst (λ it. Puts action it known.args.out.old known.args.out.new) (sym way.in-Guard.is)
+          (step way.put-in-Guard.ensures.value (done _ _))
+    ]
+
+-- ---- The primitives
+
+pub read-write-returns-clause-reads_back {𝓁} : needs.read-write-returns-clause-reads_back-goal {𝓁}
+read-write-returns-clause-reads_back generics known =
+    reads_back _ _ _ (subst (λ old. Puts generics.T-Wire.read known.args.it.now old known.borrow-put.new)
+      known.new-out.ensures.value known.put.ensures.value)
+
+pub read-write-returns-clause-reads_back_cr {𝓁} : needs.read-write-returns-clause-reads_back_cr-goal {𝓁}
+read-write-returns-clause-reads_back_cr generics known =
+    reads_back_cr _ _ _ (subst (λ old. Puts generics.T-Wire.read known.args.it.now old known.borrow-put.new)
+      known.new-out.ensures.value known.put.ensures.value)
+
+pub read-write-returns-clause-one_line {𝓁} : needs.read-write-returns-clause-one_line-goal {𝓁}
+read-write-returns-clause-one_line generics known =
+    plain_line _ _ _ (subst (λ old. Puts generics.T-Wire.read known.args.it.now old known.borrow-put.new)
+      known.new-out.ensures.value known.put.ensures.value)
+
+pub read-impl-Wire-for-u64-put-returns {𝓁} : needs.read-impl-Wire-for-u64-put-returns-goal {𝓁}
+read-impl-Wire-for-u64-put-returns known =
+    end_digits _ _ _ _ known.put_digits.ensures.value known.push.ensures.value
+
+pub read-put_digits-returns {𝓁} : needs.read-put_digits-returns-goal {𝓁}
+read-put_digits-returns known =
+    let n = known.args.n in
+    digit_after n known.args.out.old known.if-n-ge10.out _ known.ranges.n (elim known.if-n-ge10.branch [
+      | inl way ↦ subst (Digits (n / 10) known.args.out.old) (sym way.out-is) way.put_digits.ensures.value
+      | inr way ↦
+          let none_left : 0 ≡ n / 10 = omega way.if-n-ge10.is in
+          subst (λ it. Digits it known.args.out.old known.if-n-ge10.out) none_left
+            (subst (Digits 0 known.args.out.old) (sym way.out-is) (no_digits known.args.out.old))
+    ]) known.push.ensures.value
+
+-- ---- Lists
+
+pub read-impl-Wire-for-Vec-T-put-loop-it-init {𝓁} : needs.read-impl-Wire-for-Vec-T-put-loop-it-init-goal {𝓁}
+read-impl-Wire-for-Vec-T-put-loop-it-init generics known =
+    ([], sym known.into_iter.ensures.value,
+      (known.borrow-put.new,
+        subst (λ n. Puts number n known.args.out.old known.borrow-put.new) known.len.ensures.value known.put.ensures.value,
+        none_put generics.T-Wire.read known.borrow-put.new))
+
+pub read-impl-Wire-for-Vec-T-put-loop-it-preserved {𝓁} :
+    needs.read-impl-Wire-for-Vec-T-put-loop-it-preserved-goal {𝓁}
+read-impl-Wire-for-Vec-T-put-loop-it-preserved generics known =
+    let (items, whole, (start, count, before)) = known.loop-it.invariant in
+    let x = known.in-Some.field-0.now in
+    let next : known.loop-it.it-iterator ≡ x ∷ known.borrow-next.new = grind in
+    (items ++ [ x ], whole ∙ ap (items ++◌) next ∙ sym (append_assoc items [ x ] known.borrow-next.new),
+      (start, count, one_more generics.T-Wire.read items x start _ _ before known.put-2.ensures.value))
+
+pub read-impl-Wire-for-Vec-T-put-returns {𝓁} : needs.read-impl-Wire-for-Vec-T-put-returns-goal {𝓁}
+read-impl-Wire-for-Vec-T-put-returns generics known =
+    let (items, whole, (start, count, before)) = known.loop-it.invariant in
+    let read = generics.T-Wire.read in
+    let over : known.loop-it.it-iterator ≡ [] = grind in
+    let same : known.args.self.now ≡ items = whole ∙ ap (items ++◌) over ∙ append-nil items in
+    subst (λ all. Puts (list read) all known.args.out.old known.args.out.new) (sym same)
+      (subst (Puts (list read) items known.args.out.old) (sym known.end-out)
+        (all_put read items known.args.out.old start _
+          (subst (λ all. Puts number (length all) known.args.out.old start) same count) before))
+
+pub read-impl-Wire-for-Vec-T-get-loop-left-preserved {𝓁} :
+    needs.read-impl-Wire-for-Vec-T-get-loop-left-preserved-goal {𝓁}
+read-impl-Wire-for-Vec-T-get-loop-left-preserved generics known =
+    let read = generics.T-Wire.read in
+    let items = known.loop-left.items in
+    let at = known.loop-left.rest.now in
+    let (x, after) = known.in_ok-it.field-0 in
+    let is : read at ≡ some (x, after.now) = sym known.get-it.ensures.value ∙ ap seen known.in_ok-it.is in
+    let fewer : known.loop-left.left ≡ suc known.left.result = omega (known.left.is, known.loop-left-test.is) in
+    known.loop-left.invariant
+    ∙ ap (λ n. prepend items (many read n at)) fewer
+    ∙ ap (prepend items) (many_next read known.left.result x at after.now is)
+    ∙ prepend_both read items [ x ] (many read known.left.result after.now)
+    ∙ ap (λ all. prepend all (many read known.left.result after.now)) (sym known.push.ensures.value)
+
+pub read-impl-Wire-for-Vec-T-get-returns {𝓁} : needs.read-impl-Wire-for-Vec-T-get-returns-goal {𝓁}
+read-impl-Wire-for-Vec-T-get-returns generics known =
+    let read = generics.T-Wire.read in
+    let items = known.loop-left.items in
+    let at = known.loop-left.rest.now in
+    let over : known.loop-left.left ≡ 0 = omega known.loop-left-test.is in
+    sym (known.loop-left.invariant
+      ∙ ap (λ n. prepend items (many read n at)) over
+      ∙ ap (λ all. some (all, at)) (append-nil items))

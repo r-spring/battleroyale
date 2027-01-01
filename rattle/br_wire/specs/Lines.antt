@@ -1,0 +1,92 @@
+-- The fields of each line, in order.
+
+from Prim.Native.Nat use ℕ
+from Rattle.br_rules.types use
+    Copy, Guard, Jam, Miss, Out, Restore, Write, scoring-Points as Points, turn-Action as Action
+from Rattle.br_wire.specs.Read use Read, also, below, fail, flag, give, kinds, list, number, signed
+from Rattle.br_wire.types use
+    Cutthroat, End, Fortress, Ready, Round, Saboteur, Speedrunner, Spy, Tactical, Turn, Unhinged,
+    event-Event as Event, event-Score as Score, event-Seat as Seat, game-Aggression as Aggression,
+    game-Match as Match, game-Persona as Persona
+from RattleIntegers.Integer use ℤ
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+abbrev pub byte : Read ℕ
+byte = below 256
+
+abbrev pub word : Read ℕ
+word = below 4294967296
+
+-- ---- To the VM
+
+abbrev pub case : Read (ℤ × ℤ)
+case = also signed λ x. also signed λ y. give (x, y)
+
+abbrev pub aggression : Read Aggression
+aggression = kinds [
+    give Tactical,
+    give Cutthroat,
+    give Unhinged
+  ]
+
+abbrev pub persona : Read Persona
+persona = kinds [
+    give Speedrunner,
+    give Fortress,
+    give Saboteur,
+    give Spy
+  ]
+
+abbrev pub game_fields : Read Match
+game_fields =
+    also number λ seed. also word λ rounds. also word λ turns. also aggression λ aggression.
+    also (list case) λ cases. also (list persona) λ fighters.
+    give (record {
+      seed = seed; rounds = rounds; turns = turns; aggression = aggression; cases = cases; fighters = fighters;
+    })
+
+abbrev pub game : Read Match
+game = also number λ kind. cond (eqb kind 9) game_fields fail
+
+-- ---- From the VM
+
+abbrev pub action : Read Action
+action = kinds [
+    give Out,
+    give Miss,
+    give Write,
+    also number λ target. give (Jam target),
+    also number λ target. give (Copy target),
+    give Restore,
+    give Guard
+  ]
+
+abbrev pub seat : Read Seat
+seat =
+    also (list byte) λ text. also number λ passed. also action λ action. also flag λ hit. also flag λ landed.
+    also number λ blocked. also (list byte) λ remark. also word λ points.
+    give (record {
+      text = text; passed = passed; action = action; hit = hit; landed = landed; blocked = blocked;
+      remark = remark; points = points;
+    })
+
+abbrev pub points : Read Points
+points =
+    also word λ quality. also word λ defense. also word λ offense. also word λ adaptation. also word λ total.
+    give (record {
+      quality = quality; defense = defense; offense = offense; adaptation = adaptation; total = total;
+    })
+
+abbrev pub score : Read Score
+score = also points λ points. also word λ total. give (record { points = points; total = total })
+
+abbrev pub event : Read Event
+event = kinds [
+    fail,
+    give Ready,
+    also word λ round. also word λ turn. also (list seat) λ seats. give (Turn round turn seats),
+    also word λ round. also (list score) λ scores. give (Round round scores),
+    give End
+  ]

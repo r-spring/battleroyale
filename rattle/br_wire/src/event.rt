@@ -1,0 +1,212 @@
+//! What the VM tells of the match. The host can't trust that a number in it makes sense, such as a target's seat.
+
+use br_rules::scoring::Points;
+use br_rules::turn::Action;
+
+use crate::read::{self, Wire};
+
+ghost { use Rattle.br_wire.specs.Lines as spec };
+ghost { use Rattle.br_wire.specs.Read as reading };
+
+#[derive(Drop)]
+pub enum Event {
+    /// The VM waits for the match line. What was sent before this may be lost.
+    Ready,
+    /// The round and the turn, from 1, and each fighter after the turn.
+    Turn(u32, u32, Vec<Seat>),
+    /// The end of this round, with each fighter's score.
+    Round(u32, Vec<Score>),
+    /// The match is over, and the VM stops.
+    End,
+}
+
+#[derive(Drop)]
+pub struct Seat {
+    /// Its entry.
+    pub text: Vec<u8>,
+    /// How many examples the entry meets.
+    pub passed: usize,
+    /// A target is a fighter's position, from 0.
+    pub action: Action,
+    pub hit: bool,
+    /// Its own jam hit.
+    pub landed: bool,
+    /// How many jams its guard stopped.
+    pub blocked: usize,
+    pub remark: Vec<u8>,
+    /// Its points if the round ended now.
+    pub points: u32,
+}
+
+#[derive(Drop)]
+pub struct Score {
+    pub points: Points,
+    /// The points of all rounds so far, with this one.
+    pub total: u32,
+}
+
+impl Event {
+    /// The VM's terminal adds a carriage return, 13.
+    pub fn encode(&self) -> Vec<u8>
+        ensures reads_back { reading.line spec.event result ≡ Some self.now }
+        ensures reads_back_cr { reading.line spec.event (result ++ [ 13 ]) ≡ Some self.now }
+        ensures one_line { reading.Plain result }
+    {
+        read::write(self)
+    }
+
+    /// `None` for any other line, such as one of the kernel's.
+    pub fn decode(line: &[u8]) -> Option<Event>
+        ensures { result ≡ reading.line spec.event line.now }
+    {
+        read::read(line)
+    }
+}
+
+/// The kinds start at 1, since no digits at all read as 0.
+impl Wire for Event {
+    ghost read = { spec.event };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Event::Ready => 1u64.put(out),
+            Event::Turn(round, turn, seats) => {
+                2u64.put(out);
+                round.put(out);
+                turn.put(out);
+                seats.put(out);
+            }
+            Event::Round(round, scores) => {
+                3u64.put(out);
+                round.put(out);
+                scores.put(out);
+            }
+            Event::End => 4u64.put(out),
+        }
+    }
+
+    fn get(from: &[u8]) -> Option<(Event, &[u8])> {
+        let (kind, rest) = u64::get(from)?;
+        match kind {
+            1 => Some((Event::Ready, rest)),
+            2 => {
+                let (round, rest) = u32::get(rest)?;
+                let (turn, rest) = u32::get(rest)?;
+                let (seats, rest) = Vec::<Seat>::get(rest)?;
+                Some((Event::Turn(round, turn, seats), rest))
+            }
+            3 => {
+                let (round, rest) = u32::get(rest)?;
+                let (scores, rest) = Vec::<Score>::get(rest)?;
+                Some((Event::Round(round, scores), rest))
+            }
+            4 => Some((Event::End, rest)),
+            _ => None,
+        }
+    }
+}
+
+impl Wire for Seat {
+    ghost read = { spec.seat };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        self.text.put(out);
+        self.passed.put(out);
+        self.action.put(out);
+        self.hit.put(out);
+        self.landed.put(out);
+        self.blocked.put(out);
+        self.remark.put(out);
+        self.points.put(out);
+    }
+
+    fn get(from: &[u8]) -> Option<(Seat, &[u8])> {
+        let (text, rest) = Vec::<u8>::get(from)?;
+        let (passed, rest) = usize::get(rest)?;
+        let (action, rest) = Action::get(rest)?;
+        let (hit, rest) = bool::get(rest)?;
+        let (landed, rest) = bool::get(rest)?;
+        let (blocked, rest) = usize::get(rest)?;
+        let (remark, rest) = Vec::<u8>::get(rest)?;
+        let (points, rest) = u32::get(rest)?;
+        Some((Seat { text, passed, action, hit, landed, blocked, remark, points }, rest))
+    }
+}
+
+impl Wire for Action {
+    ghost read = { spec.action };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Action::Out => 0u64.put(out),
+            Action::Miss => 1u64.put(out),
+            Action::Write => 2u64.put(out),
+            Action::Jam(target) => {
+                3u64.put(out);
+                target.put(out);
+            }
+            Action::Copy(target) => {
+                4u64.put(out);
+                target.put(out);
+            }
+            Action::Restore => 5u64.put(out),
+            Action::Guard => 6u64.put(out),
+        }
+    }
+
+    fn get(from: &[u8]) -> Option<(Action, &[u8])> {
+        let (kind, rest) = u64::get(from)?;
+        match kind {
+            0 => Some((Action::Out, rest)),
+            1 => Some((Action::Miss, rest)),
+            2 => Some((Action::Write, rest)),
+            3 => {
+                let (target, rest) = usize::get(rest)?;
+                Some((Action::Jam(target), rest))
+            }
+            4 => {
+                let (target, rest) = usize::get(rest)?;
+                Some((Action::Copy(target), rest))
+            }
+            5 => Some((Action::Restore, rest)),
+            6 => Some((Action::Guard, rest)),
+            _ => None,
+        }
+    }
+}
+
+impl Wire for Score {
+    ghost read = { spec.score };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        self.points.put(out);
+        self.total.put(out);
+    }
+
+    fn get(from: &[u8]) -> Option<(Score, &[u8])> {
+        let (points, rest) = Points::get(from)?;
+        let (total, rest) = u32::get(rest)?;
+        Some((Score { points, total }, rest))
+    }
+}
+
+impl Wire for Points {
+    ghost read = { spec.points };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        self.quality.put(out);
+        self.defense.put(out);
+        self.offense.put(out);
+        self.adaptation.put(out);
+        self.total.put(out);
+    }
+
+    fn get(from: &[u8]) -> Option<(Points, &[u8])> {
+        let (quality, rest) = u32::get(from)?;
+        let (defense, rest) = u32::get(rest)?;
+        let (offense, rest) = u32::get(rest)?;
+        let (adaptation, rest) = u32::get(rest)?;
+        let (total, rest) = u32::get(rest)?;
+        Some((Points { quality, defense, offense, adaptation, total }, rest))
+    }
+}

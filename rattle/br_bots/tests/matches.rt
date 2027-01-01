@@ -1,0 +1,93 @@
+//! Plays whole matches. That a bot's text is always a formula isn't proved, so this checks that no move ever misses.
+#![dialect(Rust)]
+
+use br_bots::arena::Arena;
+use br_rules::turn::Action;
+use br_wire::{Aggression, Event, Match, Persona, Seat};
+
+fn game(seed: u64, aggression: Aggression, cases: &[(i64, i64)]) -> Match {
+    let fighters = vec![Persona::Speedrunner, Persona::Fortress, Persona::Saboteur, Persona::Spy];
+    Match { seed, rounds: 2, turns: 6, aggression, cases: cases.to_vec(), fighters }
+}
+
+#[derive(Default)]
+struct Seen {
+    jams: u32,
+    hits: u32,
+    copies: u32,
+    restores: u32,
+    blocks: usize,
+    solved: u32,
+}
+
+impl Seen {
+    fn add(&mut self, seats: &[Seat], cases: usize) {
+        let mut landed = 0;
+        let mut hit = 0;
+        for (at, seat) in seats.iter().enumerate() {
+            match seat.action {
+                Action::Miss | Action::Out => panic!("seat {at} missed"),
+                Action::Jam(target) => {
+                    assert!(target != at && target < seats.len());
+                    self.jams += 1;
+                }
+                Action::Copy(target) => {
+                    assert!(target != at && target < seats.len());
+                    self.copies += 1;
+                }
+                Action::Restore => self.restores += 1,
+                _ => {}
+            }
+            assert!(!seat.text.is_empty() && !seat.remark.is_empty() && seat.passed <= cases && seat.points <= 100);
+            landed += seat.landed as u32;
+            hit += seat.hit as u32;
+            self.blocks += seat.blocked;
+            self.solved += (seat.passed == cases) as u32;
+        }
+        assert!(landed == hit);
+        self.hits += hit;
+    }
+}
+
+fn main() -> u8 {
+    let puzzles: [&[(i64, i64)]; 4] = [
+        &[(1, 5), (2, 8), (3, 11), (10, 32), (-4, -10)],
+        &[(0, 0), (1, 1), (2, 3), (3, 6), (4, 10), (9, 45)],
+        // No formula of theirs fits all of these.
+        &[(1, 1_000_000), (2, -7), (3, 12), (4, 12), (5, -999_999)],
+        &[(-10_000, 10_000), (10_000, 10_000)],
+    ];
+    let mut seen = Seen::default();
+    for seed in 0..12u64 {
+        let cases = puzzles[(seed % 4) as usize];
+        let aggression = [Aggression::Tactical, Aggression::Cutthroat, Aggression::Unhinged][(seed % 3) as usize];
+        let mut arena = Arena::new(game(seed, aggression, cases));
+        let mut again = Arena::new(game(seed, aggression, cases));
+        let mut totals = [0u32; 4];
+        for step in 0..14u32 {
+            let event = arena.next();
+            // The same seed plays the same match.
+            assert!(event.encode() == again.next().encode());
+            let (round, turn) = (step / 7 + 1, step % 7 + 1);
+            match event {
+                Event::Turn(r, t, seats) => {
+                    assert!(r == round && t == turn && turn < 7 && seats.len() == 4);
+                    seen.add(&seats, cases.len());
+                }
+                Event::Round(r, scores) => {
+                    assert!(r == round && turn == 7 && scores.len() == 4);
+                    for (score, total) in scores.iter().zip(&mut totals) {
+                        *total += score.points.total;
+                        assert!(score.total == *total);
+                    }
+                }
+                _ => panic!("too early"),
+            }
+        }
+        assert!(matches!(arena.next(), Event::End) && matches!(arena.next(), Event::End));
+    }
+    println!("{} jams, {} hits, {} copies, {} restores, {} blocks, {} solved", seen.jams, seen.hits, seen.copies, seen.restores, seen.blocks, seen.solved);
+    // Every kind of move was seen.
+    assert!(seen.hits > 0 && seen.jams > seen.hits && seen.copies > 0 && seen.restores > 0 && seen.blocks > 0 && seen.solved > 0);
+    0
+}

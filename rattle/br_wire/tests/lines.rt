@@ -1,0 +1,67 @@
+//! The round trip is proved. This checks what a proof doesn't say: that real lines are short, and what is refused.
+#![dialect(Rust)]
+
+use br_rules::scoring::Points;
+use br_rules::turn::Action;
+use br_wire::{Aggression, Event, Match, Persona, Score, Seat};
+
+/// A terminal takes no longer line, and the match line goes through one.
+const TERMINAL_LINE: usize = 4095;
+
+fn game(cases: usize) -> Match {
+    let mut list = Vec::new();
+    for i in 0..cases {
+        list.push((-10_000 + i as i64, -1_000_000));
+    }
+    let fighters = vec![Persona::Speedrunner, Persona::Fortress, Persona::Saboteur, Persona::Spy];
+    Match { seed: u64::MAX, rounds: 5, turns: 10, aggression: Aggression::Unhinged, cases: list, fighters }
+}
+
+fn seat(action: Action) -> Seat {
+    Seat { text: vec![b'x'; 160], passed: 20, action, hit: true, landed: false, blocked: 3, remark: vec![b'!'; 140], points: 100 }
+}
+
+fn main() -> u8 {
+    let longest = game(20);
+    let line = longest.encode();
+    assert!(line.len() < TERMINAL_LINE);
+    let back = Match::decode(&line).unwrap();
+    assert!(back.is_playable() && back.seed == u64::MAX && back.cases[1] == (-9_999, -1_000_000));
+    assert!(back.fighters[3] == Persona::Spy && back.aggression == Aggression::Unhinged);
+    // A terminal echoes what the host sends.
+    assert!(Event::decode(&line).is_none());
+    assert!(!game(1).is_playable() && !game(21).is_playable());
+
+    let small = Match { seed: 7, rounds: 1, turns: 2, aggression: Aggression::Tactical, cases: vec![(3, 7), (i64::MIN, i64::MAX)], fighters: vec![Persona::Spy] };
+    assert!(!small.is_playable());
+    assert!(small.encode().as_slice() == b"9 7 1 2 0 2 6 14 18446744073709551615 18446744073709551614 1 3 ");
+
+    let mut seats = Vec::new();
+    for action in [Action::Jam(3), Action::Copy(0), Action::Out, Action::Guard] {
+        seats.push(seat(action));
+    }
+    let mut line = Event::Turn(5, 10, seats).encode();
+    assert!(line.len() < 8192);
+    line.push(b'\r');
+    match Event::decode(&line) {
+        Some(Event::Turn(5, 10, seats)) => {
+            assert!(seats.len() == 4 && seats[1].text == vec![b'x'; 160] && seats[3].points == 100);
+            assert!(matches!(seats[0].action, Action::Jam(3)) && seats[2].hit && !seats[2].landed);
+        }
+        _ => panic!(),
+    }
+
+    let points = Points { quality: 50, defense: 20, offense: 20, adaptation: 10, total: 100 };
+    let line = Event::Round(2, vec![Score { points, total: 200 }]).encode();
+    assert!(line.as_slice() == b"3 2 1 50 20 20 10 100 200 ");
+    assert!(Event::Ready.encode().as_slice() == b"1 " && matches!(Event::decode(b"4 \r"), Some(Event::End)));
+
+    for junk in [
+        b"".as_slice(), b"1", b"1 1 ", b"1 \r\r", b" ", b"5 ", b"[    0.52] Kernel panic - not syncing",
+        // Past 2^64, past 2^32, and a length with nothing behind it.
+        b"18446744073709551616 ", b"3 4294967296 0 ", b"3 1 18446744073709551615 ", b"2 1 1 1 1 256 ",
+    ] {
+        assert!(Event::decode(junk).is_none());
+    }
+    0
+}

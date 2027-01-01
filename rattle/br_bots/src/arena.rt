@@ -1,0 +1,134 @@
+//! A whole match, one event at a time.
+
+use br_rules::scoring::{Counts, points};
+use br_rules::turn::{Action, Move, Player, turn};
+use br_wire::{Event, Match, Persona, Score, Seat};
+
+use crate::{View, choose};
+
+#[derive(Drop)]
+pub struct Arena {
+    game: Match,
+    /// The rounds and the turns of this round that are over.
+    round: u32,
+    turn: u32,
+    players: Vec<Player>,
+    sheets: Vec<Sheet>,
+}
+
+/// What a fighter has done.
+#[derive(Clone, Copy)]
+struct Sheet {
+    persona: Persona,
+    /// In this round.
+    counts: Counts,
+    was_hurt: bool,
+    total: u32,
+}
+
+impl Arena {
+    pub fn new(game: Match) -> Arena {
+        let mut players = Vec::new();
+        let mut sheets = Vec::new();
+        for persona in &game.fighters {
+            players.push(newcomer());
+            let counts = blank(small(game.cases.len()), true);
+            sheets.push(Sheet { persona: *persona, counts, was_hurt: false, total: 0 });
+        }
+        Arena { game, round: 0, turn: 0, players, sheets }
+    }
+
+    /// Plays on to the next event. After the last round that is always `End`.
+    pub fn next(&mut self) -> Event {
+        if self.round >= self.game.rounds {
+            Event::End
+        } else if self.turn < self.game.turns {
+            self.turn += 1;
+            self.play()
+        } else {
+            self.round += 1;
+            self.turn = 0;
+            self.score()
+        }
+    }
+
+    fn play(&mut self) -> Event {
+        let round = self.round.saturating_add(1);
+        let Match { cases, .. } = &self.game;
+        let view = View {
+            players: &self.players,
+            cases,
+            aggression: self.game.aggression,
+            seed: self.game.seed,
+            round,
+            turn: self.turn,
+            turns: self.game.turns,
+        };
+        let mut moves = Vec::new();
+        let mut remarks = Vec::new();
+        for (seat, sheet) in self.sheets.iter().enumerate() {
+            let choice = choose(view, seat, sheet.persona, sheet.was_hurt);
+            moves.push(choice.play);
+            remarks.push(choice.remark);
+        }
+        let mut players = Vec::new();
+        let mut seats = Vec::new();
+        for (row, (sheet, remark)) in turn(&self.players, &moves, cases).into_iter().zip(self.sheets.iter_mut().zip(remarks)) {
+            sheet.note(row.action, row.hit, row.landed, small(row.blocked));
+            sheet.counts.passed = small(row.passed);
+            sheet.counts.entered = !row.text.is_empty();
+            seats.push(Seat {
+                text: row.text.clone(),
+                passed: row.passed,
+                action: row.action,
+                hit: row.hit,
+                landed: row.landed,
+                blocked: row.blocked,
+                remark: remark.as_bytes().to_vec(),
+                points: points(sheet.counts).total,
+            });
+            players.push(Player { text: row.text, backup: row.backup, hit: row.hit, out: false });
+        }
+        self.players = players;
+        Event::Turn(round, self.turn, seats)
+    }
+
+    /// Ends the round, and clears the board for the next one.
+    fn score(&mut self) -> Event {
+        let mut scores = Vec::new();
+        for sheet in &mut self.sheets {
+            let points = points(sheet.counts);
+            sheet.total = sheet.total.saturating_add(points.total);
+            sheet.was_hurt = sheet.counts.hits_taken > 0;
+            sheet.counts = blank(sheet.counts.cases, false);
+            scores.push(Score { points, total: sheet.total });
+        }
+        for player in &mut self.players {
+            *player = newcomer();
+        }
+        Event::Round(self.round, scores)
+    }
+}
+
+impl Sheet {
+    fn note(&mut self, action: Action, hit: bool, landed: bool, blocked: u32) {
+        let counts = &mut self.counts;
+        counts.blocks = counts.blocks.saturating_add(blocked);
+        counts.repairs = counts.repairs.saturating_add(matches!(action, Action::Restore) as u32);
+        counts.copies = counts.copies.saturating_add(matches!(action, Action::Copy(_)) as u32);
+        counts.hits_taken = counts.hits_taken.saturating_add(hit as u32);
+        counts.hits_landed = counts.hits_landed.saturating_add(landed as u32);
+    }
+}
+
+fn newcomer() -> Player {
+    Player { text: Vec::new(), backup: Vec::new(), hit: false, out: false }
+}
+
+fn blank(cases: u32, first_round: bool) -> Counts {
+    Counts { entered: false, first_round, passed: 0, cases, blocks: 0, repairs: 0, copies: 0, hits_taken: 0, hits_landed: 0 }
+}
+
+fn small(n: usize) -> u32 {
+    if n < u32::MAX as usize { n as u32 } else { u32::MAX }
+}

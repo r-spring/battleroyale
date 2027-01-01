@@ -1,0 +1,139 @@
+-- What was written reads back, one value after another.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.br_wire.specs.Read use
+    Digits, Plain, Puts, PutsSome, Read, also, give, line, list, many, number, number_from, prepend
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
+from std.Bool use cond, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+plain_both : (s t : List ℕ) → Plain s → Plain t → Plain (s ++ t)
+plain_both [] _ _ plain = plain
+plain_both (_ ∷ s) t (low, high, rest) plain = (low, high, plain_both s t rest plain)
+
+pub done : {A : Type 0} (x : A) (old : List ℕ) → Puts (give x) x old old
+done x old = record { text = []; added = sym (append-nil old); plain = tt; reads = λ _. refl }
+
+pub step : {A B : Type 0} {read : Read A} {next : A → Read B} {x : A} {y : B} {a b c : List ℕ}
+    → Puts read x a b → Puts (next x) y b c → Puts (also read next) y a c
+step {read = read} {next = next} {a = a} s t = record {
+  text = s.text ++ t.text;
+  added = t.added ∙ ap (◌++ t.text) s.added ∙ append_assoc a s.text t.text;
+  plain = plain_both s.text t.text s.plain t.plain;
+  reads = λ rest.
+      ap (also read next) (append_assoc s.text t.text rest)
+      ∙ ap (λ got. elim got [ none ↦ none | some (v, more) ↦ next v more ]) (s.reads (t.text ++ rest))
+      ∙ t.reads rest;
+}
+
+mod _ {A : Type 0} (read : Read A) (x : A) (new : List ℕ) where
+  pub reads_back : Puts read x [] new → line read new ≡ some x
+  reads_back put =
+      ap (line read) (put.added ∙ sym (append-nil put.text))
+      ∙ ap (λ got. elim got [
+          | none ↦ none
+          | some (v, []) ↦ some v
+          | some (v, c ∷ []) ↦ cond (eqb c 13) (some v) none
+          | some (_, _ ∷ _ ∷ _) ↦ none
+        ]) (put.reads [])
+
+  pub reads_back_cr : Puts read x [] new → line read (new ++ [ 13 ]) ≡ some x
+  reads_back_cr put =
+      ap (λ text. line read (text ++ [ 13 ])) put.added
+      ∙ ap (λ got. elim got [
+          | none ↦ none
+          | some (v, []) ↦ some v
+          | some (v, c ∷ []) ↦ cond (eqb c 13) (some v) none
+          | some (_, _ ∷ _ ∷ _) ↦ none
+        ]) (put.reads [ 13 ])
+
+  pub plain_line : Puts read x [] new → Plain new
+  plain_line put = subst Plain (sym put.added) put.plain
+
+reads_digit : (n : ℕ) (rest : List ℕ) → n < 18446744073709551616
+    → number_from (n / 10) ((48 + n % 10) ∷ rest) ≡ number_from n rest
+reads_digit n rest small =
+    let whole : n / 10 * 10 + (48 + n % 10 - 48) ≡ n = omega in
+    grind (whole, small)
+
+-- A digit after the digits of n / 10, or after none.
+pub digit_after : (n : ℕ) (a b c : List ℕ) → n < 18446744073709551616
+    → Digits (n / 10) a b → c ≡ b ++ [ 48 + n % 10 ] → Digits n a c
+digit_after n a _ _ small (s, is_s, plain, reads) is =
+    let last : ℕ = 48 + n % 10 in
+    (s ++ [ last ], is ∙ ap (◌++ [ last ]) is_s ∙ append_assoc a s [ last ],
+      plain_both s [ last ] plain (omega, omega, tt),
+      λ rest. ap (number_from 0) (append_assoc s [ last ] rest) ∙ reads (last ∷ rest) ∙ reads_digit n rest small)
+
+pub no_digits : (old : List ℕ) → Digits 0 old old
+no_digits old = ([], sym (append-nil old), tt, λ _. refl)
+
+pub end_digits : (n : ℕ) (a b c : List ℕ) → Digits n a b → c ≡ b ++ [ 32 ] → Puts number n a c
+end_digits n a _ _ (s, is_s, plain, reads) is = record {
+  text = s ++ [ 32 ];
+  added = is ∙ ap (◌++ [ 32 ]) is_s ∙ append_assoc a s [ 32 ];
+  plain = plain_both s [ 32 ] plain (omega, omega, tt);
+  reads = λ rest. ap (number_from 0) (append_assoc s [ 32 ] rest) ∙ reads (32 ∷ rest);
+}
+
+-- ---- Lists
+
+mod _ {A : Type 0} (read : Read A) where
+  prepend_none : (got : Option (List A × List ℕ)) → got ≡ prepend [] got
+  prepend_none none = refl
+  prepend_none (some _) = refl
+
+  pub prepend_both : (items more : List A) (got : Option (List A × List ℕ))
+      → prepend items (prepend more got) ≡ prepend (items ++ more) got
+  prepend_both _ _ none = refl
+  prepend_both items more (some (rest, at)) = ap (λ all. some (all, at)) (sym (append_assoc items more rest))
+
+  pub many_next : (count : ℕ) (x : A) (at rest : List ℕ) → read at ≡ some (x, rest)
+      → many read (suc count) at ≡ prepend [ x ] (many read count rest)
+  many_next count x at rest is =
+      ap (λ got. elim got [
+          | none ↦ none
+          | some (v, left) ↦ also (many read count) (λ more. give (v ∷ more)) left
+        ]) is
+      ∙ shape (many read count rest)
+    where
+      shape : (got : Option (List A × List ℕ))
+          → elim got [ none ↦ none | some (more, left) ↦ give (x ∷ more) left ] ≡ prepend [ x ] got
+      shape none = refl
+      shape (some _) = refl
+
+  pub none_put : (old : List ℕ) → PutsSome read [] old old
+  none_put old = ([], sym (append-nil old), tt, λ more rest.
+      let same : length {A = A} [] + more ≡ more = omega in
+      ap (λ n. many read n rest) same ∙ prepend_none (many read more rest))
+
+  pub one_more : (items : List A) (x : A) (a b c : List ℕ)
+      → PutsSome read items a b → Puts read x b c → PutsSome read (items ++ [ x ]) a c
+  one_more items x a _ _ (s, is_s, plain_s, reads_s) put =
+      let t = put.text in
+      (s ++ t, put.added ∙ ap (◌++ t) is_s ∙ append_assoc a s t, plain_both s t plain_s put.plain,
+        λ more rest.
+          let count : length (items ++ [ x ]) + more ≡ length items + suc more =
+            omega (length-append items [ x ]) in
+          ap (λ n. many read n ((s ++ t) ++ rest)) count
+          ∙ ap (many read (length items + suc more)) (append_assoc s t rest)
+          ∙ reads_s (suc more) (t ++ rest)
+          ∙ ap (prepend items) (many_next more x (t ++ rest) rest (put.reads rest))
+          ∙ prepend_both items [ x ] (many read more rest))
+
+  pub all_put : (items : List A) (a b c : List ℕ)
+      → Puts number (length items) a b → PutsSome read items b c → Puts (list read) items a c
+  all_put items a b c count (s, is_s, plain_s, reads_s) =
+      step {read = number} {next = many read} count (record {
+        text = s; added = is_s; plain = plain_s; reads = λ rest.
+        let same : length items ≡ length items + 0 = omega in
+        ap (λ n. many read n (s ++ rest)) same ∙ reads_s 0 rest ∙ ap (λ all. some (all, rest)) (append-nil items);
+      })
+
+  pub none_next : (count : ℕ) (at : List ℕ) → read at ≡ none → many read (suc count) at ≡ none
+  none_next count at is = ap (λ got. elim got [
+      | none ↦ none
+      | some (v, left) ↦ also (many read count) (λ more. give (v ∷ more)) left
+    ]) is

@@ -1,0 +1,73 @@
+//! The only program in the VM, as its pid 1. It plays one match over the second serial line and leaves, which ends
+//! the VM. The first line is the kernel's console.
+#![dialect(Rust)]
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::thread;
+use std::time::Duration;
+
+use br_bots::arena::Arena;
+use br_wire::{Event, MAX_LINE, Match};
+
+const LINE: &str = "/dev/ttyS1";
+/// People follow the match as it is played.
+const PAUSE: Duration = Duration::from_millis(1000);
+
+fn main() {
+    if let Err(why) = run() {
+        println!("Battle Royale: {why}");
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut host = match OpenOptions::new().read(true).write(true).open(LINE) {
+        Ok(host) => host,
+        Err(e) => return Err(format!("Can't open {LINE}: {e}")),
+    };
+    send(&mut host, &Event::Ready)?;
+    let Some(game) = Match::decode(&receive(&mut host)?) else { return Err(String::from("That is no match.")) };
+    if !game.is_playable() {
+        return Err(String::from("The match is out of bounds."));
+    }
+    let mut arena = Arena::new(game);
+    loop {
+        thread::sleep(PAUSE);
+        let event = arena.next();
+        send(&mut host, &event)?;
+        if let Event::End = event {
+            return Ok(());
+        }
+    }
+}
+
+fn send(host: &mut File, event: &Event) -> Result<(), String> {
+    let mut line = event.encode();
+    line.push(b'\n');
+    match host.write_all(&line) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(format!("Can't write to the host: {e}")),
+    }
+}
+
+/// One line, without its newline.
+fn receive(host: &mut File) -> Result<Vec<u8>, String> {
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        let got = match host.read(&mut chunk) {
+            Ok(0) => return Err(String::from("The host is gone.")),
+            Ok(got) => got,
+            Err(e) => return Err(format!("Can't read from the host: {e}")),
+        };
+        for c in &chunk[..got] {
+            if *c == b'\n' {
+                return Ok(line);
+            }
+            line.push(*c);
+        }
+        if line.len() > MAX_LINE {
+            return Err(String::from("The host's line is too long."));
+        }
+    }
+}

@@ -1,0 +1,104 @@
+-- What a line says: each value is taken off the front, and the rest goes to the next one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Read : Type 0 → Type 0
+Read A = List ℕ → Option (A × List ℕ)
+
+abbrev pub give : {A : Type 0} → A → Read A
+give x at = some (x, at)
+
+abbrev pub fail : {A : Type 0} → Read A
+fail _ = none
+
+abbrev pub also : {A B : Type 0} → Read A → (A → Read B) → Read B
+also read next at = elim (read at) [ none ↦ none | some (x, rest) ↦ next x rest ]
+
+-- `so_far` is the value of the digits before. A number ends with a space, and is below 2^64.
+abbrev pub number_from : (so_far : ℕ) → Read ℕ
+number_from _ [] = none
+number_from so_far (c ∷ rest) =
+    cond (eqb c 32) (some (so_far, rest))
+      (cond (leb 48 c && leb c 57 && ltb (so_far * 10 + (c - 48)) 18446744073709551616)
+        (number_from (so_far * 10 + (c - 48)) rest) none)
+
+abbrev pub number : Read ℕ
+number = number_from 0
+
+abbrev pub below : (limit : ℕ) → Read ℕ
+below limit = also number λ n. cond (ltb n limit) (give n) fail
+
+-- 0, 1, 2, 3 and so on stand for 0, -1, 1, -2 and so on.
+abbrev pub signed : Read ℤ
+signed = also number λ n. give (cond (eqb (n % 2) 1) (negsuc (n / 2)) (pos (n / 2)))
+
+abbrev pub pick : {A : Type 0} → (kind : ℕ) → List (Read A) → Read A
+pick _ [] = fail
+pick zero (read ∷ _) = read
+pick (suc kind) (_ ∷ rest) = pick kind rest
+
+-- A number from 0 says which of these comes.
+abbrev pub kinds : {A : Type 0} → List (Read A) → Read A
+kinds all = also number λ kind. pick kind all
+
+abbrev pub flag : Read Bool
+flag = kinds [ give false, give true ]
+
+abbrev pub many : {A : Type 0} → Read A → (count : ℕ) → Read (List A)
+many _ zero = give []
+many read (suc count) = also read λ x. also (many read count) λ rest. give (x ∷ rest)
+
+abbrev pub list : {A : Type 0} → Read A → Read (List A)
+list read = also number (many read)
+
+-- The whole line is the value, but for a carriage return.
+abbrev pub line : {A : Type 0} → Read A → List ℕ → Option A
+line read text = elim (read text) [
+    | none ↦ none
+    | some (x, []) ↦ some x
+    | some (x, c ∷ []) ↦ cond (eqb c 13) (some x) none
+    | some (_, _ ∷ _ ∷ _) ↦ none
+  ]
+
+abbrev pub seen : {A : Type 0} → Option (A × RefValue (List ℕ)) → Option (A × List ℕ)
+seen none = none
+seen (some (x, rest)) = some (x, rest.now)
+
+-- Digits and spaces only, so no line break.
+abbrev pub Plain : List ℕ → Type 0
+Plain [] = Unit
+Plain (c ∷ rest) = (32 ≤ c) × (c ≤ 57) × Plain rest
+
+-- What was added reads back as `x`, whatever comes after it.
+pub record Puts {A : Type 0} (read : Read A) (x : A) (old new : List ℕ) : Type 0 where
+  pub text : List ℕ
+  pub added : new ≡ old ++ text
+  pub plain : Plain text
+  pub reads : (rest : List ℕ) → read (text ++ rest) ≡ some (x, rest)
+
+abbrev pub Digits : ℕ → (old new : List ℕ) → Type 0
+Digits n old new =
+    (text : List ℕ) × (new ≡ old ++ text) × Plain text
+    × ((rest : List ℕ) → number_from 0 (text ++ rest) ≡ number_from n rest)
+
+-- ---- For the loops over a list
+
+-- `items`, and then the list that is read.
+abbrev pub prepend : {A : Type 0} → List A → Option (List A × List ℕ) → Option (List A × List ℕ)
+prepend _ none = none
+prepend items (some (rest, at)) = some (items ++ rest, at)
+
+-- `items` are the first of a list, and were put.
+abbrev pub PutsSome : {A : Type 0} → Read A → (items : List A) → (old new : List ℕ) → Type 0
+PutsSome read items old new =
+    (text : List ℕ) × (new ≡ old ++ text) × Plain text
+    × ((more : ℕ) (rest : List ℕ)
+        → many read (length items + more) (text ++ rest) ≡ prepend items (many read more rest))

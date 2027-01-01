@@ -1,0 +1,35 @@
+//! Chance that a seed decides, by the SplitMix64 generator.
+
+#[derive(Drop)]
+pub struct Random {
+    state: u64,
+}
+
+impl Random {
+    pub fn new(seeds: &[u64]) -> Random {
+        let mut it = Random { state: 0 };
+        for seed in seeds {
+            it.state = it.next() ^ *seed;
+        }
+        it
+    }
+
+    fn next(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = self.state;
+        let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    pub fn below(&mut self, limit: usize) -> usize
+        requires { 0 < limit }
+        ensures { result < limit }
+    {
+        (self.next() % limit as u64) as usize
+    }
+
+    pub fn pick(&mut self, remarks: [&'static str; 3]) -> &'static str {
+        remarks[self.below(3)]
+    }
+}

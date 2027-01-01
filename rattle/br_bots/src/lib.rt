@@ -1,0 +1,116 @@
+//! What a house bot does in a turn. It sees what each player sees, and always gives a move that the rules allow.
+#![total]
+#![targets("x86_64-linux")]
+
+pub mod arena;
+mod propose;
+mod random;
+
+use br_rules::parse::grade_text;
+use br_rules::turn::{Move, Player};
+use br_wire::{Aggression, Persona};
+
+use propose::propose;
+use random::Random;
+
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub players: &'a [Player],
+    pub cases: &'a [(i64, i64)],
+    pub aggression: Aggression,
+    pub seed: u64,
+    /// From 1, as is `turn`.
+    pub round: u32,
+    pub turn: u32,
+    /// In each round.
+    pub turns: u32,
+}
+
+#[derive(Drop)]
+pub struct Choice {
+    pub play: Move,
+    pub remark: &'static str,
+}
+
+/// The same view always gives the same choice. `was_hurt` says whether a jam hit this bot in the round before.
+pub fn choose(view: View<'_>, seat: usize, persona: Persona, was_hurt: bool) -> Choice
+    ensures { specs.Legal view.players.now seat result.play }
+{
+    let View { players, cases, .. } = view;
+    let me = match players.get(seat) {
+        Some(me) if !me.out => me,
+        _ => return Choice { play: Move::Pass, remark: "" },
+    };
+    let mut random = Random::new(&[view.seed, view.round as u64, view.turn as u64, seat as u64]);
+    let passed = grade_text(&me.text, cases).unwrap_or(0);
+    let best = leader(players, cases, seat, &mut random);
+
+    if me.text.is_empty() {
+        let remark = random.pick(["I read the examples. Mostly.", "Ship it before it notices.", "No refunds."]);
+        return Choice { play: Move::Write(propose(cases, view.turn == 1, persona, &mut random)), remark };
+    }
+    if me.hit && !me.backup.is_empty() && grade_text(&me.backup, cases).unwrap_or(0) > passed {
+        return Choice { play: Move::Restore, remark: "I kept the receipt." };
+    }
+    if let Some((target, its)) = best && its > passed && persona == Persona::Spy {
+        return Choice { play: Move::Copy(target), remark: "Our solution, comrade." };
+    }
+    if passed < cases.len() {
+        let text = propose(cases, view.turn == 1, persona, &mut random);
+        if grade_text(&text, cases).unwrap_or(0) > passed {
+            return Choice { play: Move::Write(text), remark: "A suspiciously good patch." };
+        }
+    }
+    let is_bold = random.below(100) < risk(view, persona, was_hurt) || (persona == Persona::Saboteur && view.turn == 2);
+    if let Some((target, _)) = best && is_bold {
+        let remark = random.pick(["One tiny adjustment.", "I fixed it worse.", "You're welcome."]);
+        return Choice { play: Move::Jam(target), remark };
+    }
+    let remark = random.pick(["Hands off the parentheses.", "Nice try.", "My brackets are insured."]);
+    Choice { play: Move::Guard, remark }
+}
+
+/// In percent.
+fn risk(view: View<'_>, persona: Persona, was_hurt: bool) -> usize {
+    if view.turn == view.turns && persona == Persona::Fortress {
+        return 0;
+    }
+    let risk: usize = match view.aggression {
+        Aggression::Tactical => 23,
+        Aggression::Cutthroat => 52,
+        Aggression::Unhinged => 78,
+    };
+    let risk = match persona {
+        Persona::Fortress => risk.saturating_sub(32),
+        Persona::Saboteur => risk + 20,
+        Persona::Speedrunner => risk - 10,
+        Persona::Spy => risk,
+    };
+    if was_hurt { risk.saturating_sub(12) } else { risk }
+}
+
+/// The rival whose entry meets the most examples, and how many. Equals are told apart by chance.
+fn leader(players: &[Player], cases: &[(i64, i64)], seat: usize, random: &mut Random) -> Option<(usize, usize)>
+    ensures { (target count : ℕ) → result ≡ Some (target, count) → specs.Rival players.now seat target }
+{
+    if players.is_empty() {
+        return None;
+    }
+    let mut next = random.below(players.len());
+    let mut best = None;
+    let mut left = players.len();
+    while left > 0 {
+        left -= 1;
+        let at = next;
+        next = if at + 1 < players.len() { at + 1 } else { 0 };
+        let it = &players[at];
+        if at == seat || it.out || it.text.is_empty() {
+            continue;
+        }
+        let passed = grade_text(&it.text, cases).unwrap_or(0);
+        if best.is_none_or(|(_, most)| passed > most) {
+            best = Some((at, passed));
+        }
+    }
+    best
+}

@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+use Rattle.br_bots.crate.needs as needs
+from Rattle.br_bots.specs use At
+from Rattle.br_rules.types use turn-Player as Player
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+within : (players : List Player) (seat : ℕ) (it : Player) → At players seat it → seat < length players
+within [] _ _ at = absurd grind_qf
+within (_ ∷ _) zero _ _ = omega
+within (_ ∷ rest) (suc seat) it at = omega (within rest seat it at)
+
+pub choose-returns-else-get {𝓁} : needs.choose-returns-else-get-goal {𝓁}
+choose-returns-else-get known me at = elim known.not-in-Some.branch [
+    | inl way ↦ absurd ((rw way.in-None.is at known.get.ensures.value) (within _ _ _ at))
+    | inr way ↦ grind
+  ]

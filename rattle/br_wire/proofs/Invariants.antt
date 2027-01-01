@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.br_wire.crate.given use
+    read-impl-Wire-for-Vec-T-get-given, read-impl-Wire-for-Vec-T-put-given, read-impl-Wire-for-u64-get-given
+from Rattle.br_wire.specs.Read use Puts, PutsSome, list, many, number, number_from, prepend
+from RattleOwnership.References use MutValue
+from native.List use length
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub read-put_digits-size : ℕ → MutValue (List ℕ) → ℕ
+read-put_digits-size n _ = n
+
+abbrev pub read-impl-Wire-for-u64-get {𝓁} : read-impl-Wire-for-u64-get-given {𝓁, _}
+read-impl-Wire-for-u64-get = record {
+  loop-from = λ now. number_from now.n now.from.now ≡ number now.args.from.now;
+  loop-from-measure = λ now. length now.from;
+}
+
+abbrev pub read-impl-Wire-for-Vec-T-put {𝓁} : (g : _) → read-impl-Wire-for-Vec-T-put-given {𝓁, _} g
+read-impl-Wire-for-Vec-T-put g = record {
+  loop-it = λ now.
+      let read = g.T-Wire.read in
+      (items : List g.T.Value) × (now.args.self.now ≡ items ++ now.it-iterator)
+      × ((start : List ℕ) × Puts number (length now.args.self.now) now.args.out.old start
+          × PutsSome read items start now.out.old);
+}
+
+abbrev pub read-impl-Wire-for-Vec-T-get {𝓁} : (g : _) → read-impl-Wire-for-Vec-T-get-given {𝓁, _} g
+read-impl-Wire-for-Vec-T-get g = record {
+  loop-left = λ now.
+      list g.T-Wire.read now.args.from.now
+      ≡ prepend now.items (many g.T-Wire.read now.left now.rest.now);
+  loop-left-measure = λ now. now.left;
+}

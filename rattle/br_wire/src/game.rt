@@ -1,0 +1,143 @@
+//! What the host asks for.
+
+use crate::read::{self, Wire};
+
+ghost { use Rattle.br_wire.specs.Lines as spec };
+ghost { use Rattle.br_wire.specs.Read as reading };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Aggression {
+    Tactical,
+    Cutthroat,
+    Unhinged,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Persona {
+    Speedrunner,
+    Fortress,
+    Saboteur,
+    Spy,
+}
+
+/// The whole match, which the host sends once. `is_playable` says what the VM accepts.
+#[derive(Drop)]
+pub struct Match {
+    pub seed: u64,
+    pub rounds: u32,
+    /// In each round.
+    pub turns: u32,
+    pub aggression: Aggression,
+    /// What a formula should give, as `(x, y)`.
+    pub cases: Vec<(i64, i64)>,
+    pub fighters: Vec<Persona>,
+}
+
+impl Match {
+    pub fn encode(&self) -> Vec<u8>
+        ensures reads_back { reading.line spec.game result ≡ Some self.now }
+        ensures one_line { reading.Plain result }
+    {
+        read::write(self)
+    }
+
+    pub fn decode(line: &[u8]) -> Option<Match>
+        ensures { result ≡ reading.line spec.game line.now }
+    {
+        read::read(line)
+    }
+
+    /// Four fighters, 1 to 5 rounds of 2 to 10 turns, and 2 to 20 examples of a modest size.
+    pub fn is_playable(&self) -> bool {
+        if self.rounds < 1 || self.rounds > 5 || self.turns < 2 || self.turns > 10 {
+            return false;
+        }
+        if self.fighters.len() != 4 || self.cases.len() < 2 || self.cases.len() > 20 {
+            return false;
+        }
+        for (x, y) in &self.cases {
+            if *x < -10_000 || *x > 10_000 || *y < -1_000_000 || *y > 1_000_000 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Wire for Match {
+    ghost read = { spec.game };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        9u64.put(out);
+        self.seed.put(out);
+        self.rounds.put(out);
+        self.turns.put(out);
+        self.aggression.put(out);
+        self.cases.put(out);
+        self.fighters.put(out);
+    }
+
+    fn get(from: &[u8]) -> Option<(Match, &[u8])> {
+        let (kind, rest) = u64::get(from)?;
+        if kind != 9 {
+            return None;
+        }
+        let (seed, rest) = u64::get(rest)?;
+        let (rounds, rest) = u32::get(rest)?;
+        let (turns, rest) = u32::get(rest)?;
+        let (aggression, rest) = Aggression::get(rest)?;
+        let (cases, rest) = Vec::<(i64, i64)>::get(rest)?;
+        let (fighters, rest) = Vec::<Persona>::get(rest)?;
+        Some((Match { seed, rounds, turns, aggression, cases, fighters }, rest))
+    }
+}
+
+impl Wire for Aggression {
+    ghost read = { spec.aggression };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        let kind: u64 = match self {
+            Aggression::Tactical => 0,
+            Aggression::Cutthroat => 1,
+            Aggression::Unhinged => 2,
+        };
+        kind.put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(Aggression, &[u8])> {
+        let (kind, rest) = u64::get(from)?;
+        let it = match kind {
+            0 => Aggression::Tactical,
+            1 => Aggression::Cutthroat,
+            2 => Aggression::Unhinged,
+            _ => return None,
+        };
+        Some((it, rest))
+    }
+}
+
+impl Wire for Persona {
+    ghost read = { spec.persona };
+
+    fn put(&self, out: &mut Vec<u8>) {
+        let kind: u64 = match self {
+            Persona::Speedrunner => 0,
+            Persona::Fortress => 1,
+            Persona::Saboteur => 2,
+            Persona::Spy => 3,
+        };
+        kind.put(out)
+    }
+
+    fn get(from: &[u8]) -> Option<(Persona, &[u8])> {
+        let (kind, rest) = u64::get(from)?;
+        let it = match kind {
+            0 => Persona::Speedrunner,
+            1 => Persona::Fortress,
+            2 => Persona::Saboteur,
+            3 => Persona::Spy,
+            _ => return None,
+        };
+        Some((it, rest))
+    }
+}

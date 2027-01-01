@@ -1,0 +1,16 @@
+//! The lines between the host and the VM. Nothing that the VM sends is trusted, so reading is total on any bytes.
+//!
+//! A line is plain decimal numbers, each with one space after it. A list has its length first, and a text is a list
+//! of its bytes. So no value can put a line break into a line, and the kernel's messages don't read as one of ours.
+#![total]
+#![targets("x86_64-linux")]
+
+pub mod event;
+pub mod game;
+mod read;
+
+pub use event::{Event, Score, Seat};
+pub use game::{Aggression, Match, Persona};
+
+/// The newline isn't counted. Whoever collects a line from the other side gives up beyond this.
+pub const MAX_LINE: usize = 65536;

@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.br_bots.crate.given use leader-given
+from Rattle.br_bots.specs use Rival
+from native.List use length
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub leader {𝓁} : leader-given {𝓁, _}
+leader = record {
+  loop-left = λ now.
+      (now.next < length now.players.now)
+      × ((target count : ℕ) → now.best ≡ some (target, count) → Rival now.players.now now.seat target);
+  loop-left-measure = λ now. now.left;
+}
