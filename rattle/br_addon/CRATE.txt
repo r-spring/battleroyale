@@ -1,3 +1,3 @@
-deps=br_json br_bus
+deps=br_json br_rules br_wire br_bus br_dbus
 clibs=
 axioms=

@@ -1,0 +1,203 @@
+//! Starts and ends the VM, by asking systemd's user manager over the user's bus. Nothing here runs a match itself.
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::linux;
+use std::os::unix::net::UnixStream;
+use std::thread;
+use std::time::Duration;
+
+use br_dbus::{BEGIN, Parsed, Reply, auth, auth_reply, hello, id_ok, is_gone, line_path, parse, path_ok};
+
+const QEMU: &str = "/usr/bin/qemu-system-x86_64";
+/// `MemoryMax` in br_dbus.
+const MEMORY: &str = "805306368";
+const PATIENCE: Duration = Duration::from_millis(1000);
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// All that a start needs.
+pub struct Plan {
+    pub id: String,
+    kernel: String,
+    guest: String,
+    bus: Bus,
+}
+
+/// Looks for all that the VM needs. An error is a sentence for the user.
+pub fn plan(runtime: &str, folder: &str) -> Result<Plan, String> {
+    if OpenOptions::new().read(true).write(true).open("/dev/kvm").is_err() {
+        return Err(String::from("You can't use KVM, the part of Linux that runs virtual machines. Turn on virtualization in the computer's firmware settings, and check that your account may open /dev/kvm."));
+    }
+    if fs::metadata(QEMU).is_err() {
+        return Err(String::from("QEMU, the program that runs virtual machines, isn't installed. On Debian or Ubuntu its package is qemu-system-x86."));
+    }
+    if let Some(id) = left_open(runtime) {
+        let is_over = is_gone(&Bus::open(runtime)?.ask(2, br_dbus::get(2, &id))?, 2);
+        return Err(if is_over {
+            format!("The folder {runtime}/br-{id} is in the way, and no virtual machine uses it. Remove it if it's still there, then try again.")
+        } else {
+            String::from("The virtual machine of an earlier match is still open. It closes by itself, so try again in a minute.")
+        });
+    }
+    let Some(kernel) = newest_kernel() else {
+        return Err(String::from("The virtual machine needs a Linux kernel, and your account can't read one in /boot. Battle Royale's README says how to allow that."));
+    };
+    let guest = format!("{folder}/guest.cpio");
+    if File::open(guest.as_str()).is_err() {
+        return Err(String::from("A part of Battle Royale is missing (guest.cpio). Install the add-on again."));
+    }
+    if !path_ok(&guest, 4095) {
+        return Err(String::from("Battle Royale is installed in a folder with a comma in its name, which QEMU can't use. Move it."));
+    }
+    let bus = Bus::open(runtime)?;
+    Ok(Plan { id: format!("{:016x}", random()?), kernel, guest, bus })
+}
+
+impl Plan {
+    /// Even after an error the VM may be there, so stop it then too.
+    pub fn start(mut self, runtime: &str, seconds: u32) -> Result<(), String> {
+        let message = br_dbus::start(2, runtime, &self.id, &self.kernel, &self.guest, seconds);
+        match self.bus.ask(2, message)? {
+            Reply::Error(_, name) => Err(format!("systemd refused to start the virtual machine ({name}). Battle Royale needs systemd 257 or newer.")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Ends the VM, and says whether it has gone. It takes at most about 3 seconds, and usually a tenth of one.
+pub fn stop(runtime: &str, id: &str) -> Result<bool, String> {
+    let mut bus = Bus::open(runtime)?;
+    // An error says that it has gone already, which `get` tells too.
+    bus.ask(2, br_dbus::stop(2, id))?;
+    for serial in 3..78 {
+        if is_gone(&bus.ask(serial, br_dbus::get(serial, id))?, serial) {
+            return Ok(true);
+        }
+        thread::sleep(PAUSE);
+    }
+    Ok(false)
+}
+
+/// The VM's match line. QEMU runs the VM only once we have connected.
+pub fn connect(runtime: &str, id: &str) -> Result<UnixStream, String> {
+    let failed = "The virtual machine didn't start.";
+    let Ok(path) = String::from_utf8(line_path(runtime, id, "match")) else { return Err(String::from(failed)) };
+    for _ in 0..150 {
+        if let Ok(line) = UnixStream::connect(path.as_str()) {
+            return Ok(line);
+        }
+        thread::sleep(PAUSE);
+    }
+    Err(String::from(failed))
+}
+
+/// Whether the kernel really limits the VM's memory. systemd takes the limit even where it can't enforce it.
+pub fn is_capped(id: &str) -> bool {
+    let user = linux::getuid();
+    let file = format!("/sys/fs/cgroup/user.slice/user-{user}.slice/user@{user}.service/app.slice/br-{id}.service/memory.max");
+    match fs::read_to_string(file.as_str()) { Ok(text) => text.trim() == MEMORY, Err(_) => false }
+}
+
+pub fn random() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    if linux::getrandom(&mut bytes, 0) != 8 {
+        return Err(String::from("Linux gave no random numbers."));
+    }
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// The id of any VM of ours that has its folder, such as one whose add-on was killed. So there is only one at a time.
+fn left_open(runtime: &str) -> Option<String> {
+    let entries = fs::read_dir(runtime).ok()?;
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if let Some(id) = name.strip_prefix("br-") {
+            if id.len() == 16 && id_ok(id) {
+                return Some(String::from(id));
+            }
+        }
+    }
+    None
+}
+
+fn newest_kernel() -> Option<String> {
+    let mut best = None;
+    for entry in fs::read_dir("/boot").ok()? {
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let path = format!("/boot/{name}");
+        if !name.starts_with("vmlinuz") || !path_ok(&path, 4095) || File::open(path.as_str()).is_err() {
+            continue;
+        }
+        let Ok(status) = fs::metadata(path.as_str()) else { continue };
+        let Ok(made) = status.modified() else { continue };
+        let is_newer = match &best { Some((other, _)) => made > *other, None => true };
+        if is_newer {
+            best = Some((made, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+struct Bus {
+    stream: UnixStream,
+    held: Vec<u8>,
+}
+
+impl Bus {
+    fn open(runtime: &str) -> Result<Bus, String> {
+        let none = "systemd's user bus can't be reached, and it starts the virtual machine. Log in to a normal desktop or terminal session of this computer and try again.";
+        let Ok(stream) = UnixStream::connect(format!("{runtime}/bus").as_str()) else { return Err(String::from(none)) };
+        if stream.set_read_timeout(Some(PATIENCE)).is_err() || stream.set_write_timeout(Some(PATIENCE)).is_err() {
+            return Err(String::from(none));
+        }
+        let mut bus = Bus { stream, held: Vec::new() };
+        bus.send(&auth(linux::getuid() as u32))?;
+        loop {
+            match auth_reply(&bus.held) {
+                Some(true) => break,
+                Some(false) => return Err(String::from(none)),
+                None => bus.fill()?,
+            }
+        }
+        bus.held = Vec::new();
+        bus.send(BEGIN)?;
+        bus.ask(1, Some(hello()))?;
+        Ok(bus)
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match self.stream.write_all(bytes) { Ok(()) => Ok(()), Err(e) => Err(format!("systemd's user bus is gone: {e}")) }
+    }
+
+    fn fill(&mut self) -> Result<(), String> {
+        let mut chunk = [0u8; 4096];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => Err(String::from("systemd's user bus closed the connection.")),
+            Ok(n) => {
+                self.held.extend_from_slice(&chunk[..n]);
+                Ok(())
+            }
+            Err(e) => Err(format!("systemd's user bus doesn't answer: {e}")),
+        }
+    }
+
+    /// Sends a call and waits for its answer.
+    fn ask(&mut self, serial: u32, message: Option<Vec<u8>>) -> Result<Reply, String> {
+        let Some(message) = message else { return Err(String::from("The path of a file or folder can't be used.")) };
+        self.send(&message)?;
+        loop {
+            match parse(&self.held) {
+                Parsed::More => self.fill()?,
+                Parsed::Bad => return Err(String::from("systemd's user bus sent something strange.")),
+                Parsed::Message(size, reply) => {
+                    self.held = self.held[size..].to_vec();
+                    let to = match &reply { Reply::Return(to) => *to, Reply::Error(to, _) => *to, Reply::Other => 0 };
+                    if to == serial {
+                        return Ok(reply);
+                    }
+                }
+            }
+        }
+    }
+}

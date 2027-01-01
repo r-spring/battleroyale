@@ -4,15 +4,29 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::signal::{Signal, Signals};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use br_bus::frame::{Frame, Framer};
+use br_bus::frame::{Frame, Framer, MAX_FRAME};
 use br_bus::message::{self, Incoming};
+use br_bus::referee::{seat_cast, tell, Course, CAST};
 use br_bus::stage::{step, Act, Aggression, Event, Phase, Setup, Show};
+use br_wire::Match;
+
+mod vm;
 
 const ID: &str = "spring.battle-royale";
 /// The same as in manifest.json.
 const VERSION: &str = "0.2.0";
+
+const TURNS: u32 = 5;
+const PUZZLE: &str = "Troll toll: a bridge troll charges 3 coins per goat plus a 2-coin hat fee. Write the total for x goats.";
+const CASES: [(i64, i64); 5] = [(0, 2), (1, 5), (3, 11), (5, 17), (12, 38)];
+/// The VM tells something each second, once it runs.
+const SILENCE: Duration = Duration::from_secs(15);
+/// More bytes than any event of an honest match takes. br_wire's tests check that.
+const EVENT: usize = 8192;
 
 struct Arena {
     bus: UnixStream,
@@ -25,6 +39,14 @@ struct Arena {
     /// The user allows the pill.
     slots: bool,
     pill: Phase,
+    /// `$XDG_RUNTIME_DIR`
+    runtime: String,
+    /// Our own files.
+    folder: String,
+    /// The VM that may exist, by the id of its unit.
+    vm: Option<String>,
+    /// The VM was started, and nobody follows it yet.
+    is_new: bool,
 }
 
 impl Arena {
@@ -62,13 +84,63 @@ impl Arena {
         }
     }
 
-    // The VM goes here. Until then each match is refused, since a fighter's work never runs on this computer itself.
     fn start_vm(&mut self) {
-        self.show.why = String::from("This build has no virtual machine yet.");
-        self.turn(Event::Gone);
+        if let Err(why) = self.try_start() {
+            self.show.why = why;
+            self.turn(Event::Gone);
+        }
     }
 
-    fn stop_vm(&mut self) {}
+    fn try_start(&mut self) -> Result<(), String> {
+        self.stop_vm();
+        if self.vm.is_some() {
+            return Err(String::from("The last virtual machine is still closing. Try again in a minute."));
+        }
+        let plan = vm::plan(&self.runtime, &self.folder)?;
+        self.vm = Some(plan.id.clone());
+        // One second for each event, and half a minute to spare. systemd ends the VM then, even if we are gone.
+        plan.start(&self.runtime, 30 + self.show.setup.rounds() * (TURNS + 1))?;
+        self.is_new = true;
+        Ok(())
+    }
+
+    /// Keeps `vm` if it couldn't be ended, so that no other one starts beside it.
+    fn stop_vm(&mut self) {
+        let Some(id) = &self.vm else { return };
+        match vm::stop(&self.runtime, id) {
+            Ok(true) => self.vm = None,
+            Ok(false) => eprintln!("The virtual machine br-{id} is still closing."),
+            Err(why) => eprintln!("Can't end the virtual machine br-{id}: {why}"),
+        }
+    }
+
+    fn is_on(&self, id: &str) -> bool {
+        let is_it = match &self.vm { Some(it) => it.as_str() == id, None => false };
+        is_it && matches!(self.show.phase, Phase::Starting | Phase::Playing)
+    }
+
+    /// Takes an event that the referee let through. False if that match is over for us.
+    fn take(&mut self, id: &str, event: &br_wire::Event) -> bool {
+        if !self.is_on(id) {
+            return false;
+        }
+        match event {
+            br_wire::Event::Ready => {
+                self.show.round = 1;
+                self.show.turns = TURNS;
+                self.show.cases = CASES.len() as u32;
+                seat_cast(&mut self.show);
+                self.show.log.say(String::from(PUZZLE));
+                self.turn(Event::Ready);
+            }
+            br_wire::Event::End => self.turn(Event::Finished),
+            _ => {
+                tell(&mut self.show, event);
+                self.display();
+            }
+        }
+        true
+    }
 
     /// Handles one line. `Some` is the status to exit with.
     fn hear(&mut self, line: &[u8]) -> Option<i32> {
@@ -137,6 +209,90 @@ fn close_on_signal(bus: &UnixStream, signals: Signals) -> Result<(), String> {
     Ok(())
 }
 
+/// A thread that failed leaves the arena usable, and the VM still has to be ended.
+fn locked(arena: &Mutex<Arena>) -> MutexGuard<'_, Arena> {
+    match arena.lock() { Ok(it) => it, Err(e) => e.into_inner() }
+}
+
+/// Follows a VM's match to its end, on a thread of its own.
+fn follow(arena: &Mutex<Arena>, runtime: &str, id: &str, setup: Setup) {
+    if let Err(why) = referee(arena, runtime, id, setup) {
+        let mut arena = locked(arena);
+        if arena.is_on(id) {
+            arena.show.why = why;
+            arena.turn(Event::Gone);
+        }
+    }
+}
+
+fn referee(arena: &Mutex<Arena>, runtime: &str, id: &str, setup: Setup) -> Result<(), String> {
+    let mut vm = vm::connect(runtime, id)?;
+    if !vm::is_capped(id) {
+        return Err(String::from("This system doesn't let systemd limit the virtual machine's memory, so it was stopped."));
+    }
+    if let Err(e) = vm.set_read_timeout(Some(SILENCE)) {
+        return Err(format!("Can't listen to the virtual machine: {e}"));
+    }
+    let mut fighters = Vec::new();
+    for (_, _, persona) in CAST {
+        fighters.push(persona);
+    }
+    let aggression = match setup.aggression {
+        Aggression::Tactical => br_wire::Aggression::Tactical,
+        Aggression::Cutthroat => br_wire::Aggression::Cutthroat,
+        Aggression::Unhinged => br_wire::Aggression::Unhinged,
+    };
+    let game = Match { seed: vm::random()?, rounds: setup.rounds(), turns: TURNS, aggression, cases: CASES.to_vec(), fighters };
+    let mut course = Course::new(game.rounds, game.turns, game.cases.len());
+    // `Ready`, each turn, the end of each round, `End`, and the echo of our own line. So a VM can't keep us busy.
+    let mut left = (setup.rounds() * (TURNS + 1) + 3) as usize * EVENT;
+    let mut heard = Instant::now();
+    let mut framer = Framer::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        while let Some(line) = framer.next() {
+            // The VM's terminal repeats our own line, which isn't an event.
+            let Some(event) = br_wire::Event::decode(&line) else { continue };
+            if !course.admit(&event) {
+                return Err(String::from("The virtual machine sent a result that can't be right, so it was stopped."));
+            }
+            heard = Instant::now();
+            if !locked(arena).take(id, &event) {
+                return Ok(());
+            }
+            match event {
+                br_wire::Event::Ready => {
+                    let mut line = game.encode();
+                    line.push(b'\n');
+                    if let Err(e) = vm.write_all(&line) {
+                        return Err(format!("The virtual machine took no match: {e}"));
+                    }
+                }
+                br_wire::Event::End => return Ok(()),
+                _ => {}
+            }
+        }
+        if heard.elapsed() > SILENCE {
+            return Err(String::from("It was silent for too long."));
+        }
+        match vm.read(&mut chunk) {
+            Ok(0) => return Err(String::from("It ended too early.")),
+            Ok(n) => {
+                if n > left || framer.room() < MAX_FRAME - EVENT {
+                    return Err(String::from("The virtual machine sent too much, so it was stopped."));
+                }
+                left -= n;
+                framer.push(&chunk[..n]);
+            }
+            Err(e) => match e.kind() {
+                ErrorKind::Interrupted => {}
+                ErrorKind::WouldBlock | ErrorKind::TimedOut => return Err(String::from("It was silent for too long.")),
+                _ => return Err(format!("It can't be heard any more: {e}")),
+            },
+        }
+    }
+}
+
 fn run() -> Result<i32, String> {
     let signals = match Signals::new(&[Signal::Terminate, Signal::Interrupt]) {
         Ok(it) => it,
@@ -145,26 +301,40 @@ fn run() -> Result<i32, String> {
     let (bus, token) = connect()?;
     close_on_signal(&bus, signals)?;
     let Some(asked) = Setup::new(Aggression::Cutthroat, 1) else { return Err(String::from("No setup.")) };
-    let mut arena = Arena { bus, show: Show::new(asked), asked, open: false, slots: false, pill: Phase::Idle };
-    arena.send(message::hello(&token, ID, VERSION, &std::process::id().to_string()));
+    let mut reader = match bus.try_clone() { Ok(it) => it, Err(e) => return Err(format!("Can't read the bus: {e}")) };
+    // If they are missing, the start of a match says what that means.
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let folder = std::env::var("ENTOMATICA_ADDON_DIR").unwrap_or_default();
+    let arena = Arc::new(Mutex::new(Arena {
+        bus, show: Show::new(asked), asked, open: false, slots: false, pill: Phase::Idle, runtime, folder, vm: None, is_new: false,
+    }));
+    locked(&arena).send(message::hello(&token, ID, VERSION, &std::process::id().to_string()));
     let mut framer = Framer::new();
     let mut chunk = [0u8; 4096];
     loop {
         while let Some(line) = framer.next() {
-            if let Some(status) = arena.hear(&line) {
+            let mut it = locked(&arena);
+            if let Some(status) = it.hear(&line) {
                 return Ok(status);
+            }
+            if it.is_new {
+                it.is_new = false;
+                if let Some(id) = &it.vm {
+                    let (arena, runtime, id, setup) = (arena.clone(), it.runtime.clone(), id.clone(), it.show.setup);
+                    thread::spawn_detached(move || follow(&arena, &runtime, &id, setup));
+                }
             }
         }
         let room = framer.room().min(chunk.len());
-        let got = if room == 0 { Ok(0) } else { arena.bus.read(&mut chunk[..room]) };
+        let got = if room == 0 { Ok(0) } else { reader.read(&mut chunk[..room]) };
         match got {
             Ok(0) => {
-                arena.turn(Event::Stop);
+                locked(&arena).turn(Event::Stop);
                 return Err(String::from(if room == 0 { "The bus sent too long a line." } else { "The bus is gone." }));
             }
             Ok(n) => { framer.push(&chunk[..n]); }
             Err(e) => if e.kind() != ErrorKind::Interrupted {
-                arena.turn(Event::Stop);
+                locked(&arena).turn(Event::Stop);
                 return Err(format!("Can't read from the bus: {e}"));
             },
         }

@@ -69,8 +69,8 @@
     $('start').hidden = busy;
     $('stop').hidden = !busy;
     $('aggression').disabled = $('rounds').disabled = busy;
-    // The button that had the focus is gone.
-    if (busy !== wasBusy && document.activeElement === document.body) $(busy ? 'stop' : 'start').focus();
+    // The button that had the focus is gone. Not to Start, or pressing Enter on Stop just too late would start a match.
+    if (busy !== wasBusy && document.activeElement === document.body) $(busy ? 'stop' : 'clock').focus();
     wasBusy = busy;
     $('notice').hidden = !failed;
     if (failed) {
@@ -102,6 +102,8 @@
     addon.post('start', { aggression: $('aggression').value, rounds: Number($('rounds').value) });
   });
   $('stop').addEventListener('click', () => addon.post('stop', {}));
+  // A key that is held down is one click.
+  document.addEventListener('keydown', (e) => { if (e.repeat && e.key === 'Enter') e.preventDefault(); });
   // Also asks again when the add-on was restarted behind an open panel.
   window.addEventListener('focus', () => addon.post('ready', {}));
   addon.post('ready', {});

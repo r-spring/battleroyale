@@ -1,0 +1,62 @@
+//! What the referee refuses, and what the panel gets to show of the rest.
+#![dialect(Rust)]
+use br_bus::referee::{seat_cast, tell, Course};
+use br_bus::stage::{Aggression, Setup, Show};
+use br_rules::scoring::Points;
+use br_rules::turn::Action;
+use br_wire::{Event, Score, Seat};
+
+fn seat(action: Action, points: u32) -> Seat {
+    Seat { text: b"3 * x + 2".to_vec(), passed: 5, action, hit: false, landed: false, blocked: 0, remark: b"No refunds.".to_vec(), points }
+}
+
+fn turn(round: u32, turn: u32) -> Event {
+    Event::Turn(round, turn, vec![seat(Action::Write, 70), seat(Action::Jam(0), 20), seat(Action::Guard, 30), seat(Action::Copy(0), 40)])
+}
+
+fn over(round: u32, points: u32) -> Event {
+    let mut scores = Vec::new();
+    for _ in 0..4 {
+        // The VM's total is a lie, which nobody reads.
+        scores.push(Score { points: Points { quality: 0, defense: 0, offense: 0, adaptation: 0, total: points }, total: 999 });
+    }
+    Event::Round(round, scores)
+}
+
+/// Whether the event is refused as the first turn.
+fn refuses(change: fn(&mut Seat)) -> bool {
+    let mut course = Course::new(1, 2, 5);
+    let mut it = seat(Action::Guard, 0);
+    change(&mut it);
+    course.admit(&Event::Ready) && !course.admit(&Event::Turn(1, 1, vec![seat(Action::Guard, 0), it, seat(Action::Guard, 0), seat(Action::Guard, 0)]))
+}
+
+fn main() -> u8 {
+    assert!(refuses(|it| it.action = Action::Jam(4)));
+    assert!(refuses(|it| it.passed = 6));
+    assert!(refuses(|it| it.points = 101));
+    assert!(refuses(|it| it.blocked = 4));
+    assert!(refuses(|it| it.text = vec![b'x'; 161]));
+    assert!(refuses(|it| it.remark = vec![b'a', 10]));
+    assert!(!refuses(|it| it.text = vec![b'x'; 160]));
+
+    let mut course = Course::new(2, 2, 5);
+    assert!(!course.admit(&turn(1, 1)) && !course.admit(&Event::End));
+    assert!(course.admit(&Event::Ready) && !course.admit(&Event::Ready));
+    assert!(!course.admit(&turn(1, 2)) && !course.admit(&turn(2, 1)) && !course.admit(&over(1, 50)));
+
+    let Some(setup) = Setup::new(Aggression::Tactical, 2) else { return 1 };
+    let mut show = Show::new(setup);
+    seat_cast(&mut show);
+    for event in [turn(1, 1), turn(1, 2), over(1, 50), turn(2, 1), turn(2, 2), over(2, 60), Event::End] {
+        assert!(course.admit(&event));
+        tell(&mut show, &event);
+    }
+    assert!(show.round == 2 && show.turn == 2 && show.fighters.len() == 4);
+    for it in &show.fighters {
+        assert!(it.total == 50 && it.score == 60);
+    }
+    assert!(show.fighters[1].doing.as_str() == "failed to jam Sir Plus" && show.fighters[3].doing.as_str() == "copied Sir Plus");
+    assert!(show.log.lines()[0].as_str() == "Sir Plus wrote 3 * x + 2" && show.log.lines()[1].as_str() == "Sir Plus: “No refunds.”");
+    0
+}

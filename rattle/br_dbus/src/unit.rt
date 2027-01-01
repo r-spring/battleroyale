@@ -121,7 +121,7 @@ fn socket(runtime: &str, id: &str, line: &str, options: &[u8]) -> Vec<u8>
     out
 }
 
-/// QEMU and its arguments.
+/// QEMU and its arguments, without the user's environment.
 pub fn command(runtime: &str, id: &str, kernel: &str, initrd: &str) -> Vec<Vec<u8>>
     ensures exactly { result ≡ specs.command runtime.now id.now kernel.now initrd.now }
     ensures options {
@@ -129,7 +129,11 @@ pub fn command(runtime: &str, id: &str, kernel: &str, initrd: &str) -> Vec<Vec<u
     }
 {
     vec![
+        text("/usr/bin/env"),
+        text("-i"),
         text("/usr/bin/qemu-system-x86_64"),
+        text("-machine"),
+        text("q35,vmport=off,i8042=off,sata=off,smbus=off,hpet=off"),
         text("-nodefaults"),
         text("-no-user-config"),
         text("-display"),
@@ -217,7 +221,9 @@ pub fn properties(runtime: &str, id: &str, kernel: &str, initrd: &str, seconds: 
             text("/boot"), text("/etc"), text("/home"), text("/media"), text("/mnt"), text("/opt"), text("/root"),
             text("/run"), text("/srv"), text("/tmp"), text("/var"),
         ])),
-        set("InaccessiblePaths", Value::Texts(vec![text("/sys")])),
+        set("InaccessiblePaths", Value::Texts(vec![
+            text("/sys"), text("/dev/pts"), text("/dev/shm"), text("-/dev/hugepages"),
+        ])),
         set("BindReadOnlyPaths", Value::Binds(vec![text(kernel), text(initrd)])),
         set("BindPaths", Value::Binds(vec![text("/dev/kvm")])),
         set("RuntimeDirectory", Value::Texts(vec![folder])),

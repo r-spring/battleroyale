@@ -2,8 +2,13 @@ from RattleGenerated.Prelude use Some, ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.br_bus.crate.given use frame-impl-Frame-new-given, frame-impl-Framer-next-given
+from Rattle.br_bus.crate.given use
+    frame-impl-Frame-new-given, frame-impl-Framer-next-given, referee-scores_ok-given, referee-seats_ok-given,
+    referee-text_ok-given
+from Rattle.br_bus.specs.Referee use all, seat_ok
+from native.Bool use leb
 from native.List use get_elem?, length
+from std.Bool use ◌&&◌
 from std.Logic use ◌≢◌
 from std.Path use ◌≡◌
 
@@ -18,4 +23,20 @@ frame-impl-Framer-next = record {
   loop-at = λ now. (now.at ≤ length now.fields_of-self.held)
       × ((j : ℕ) → j < now.at → get_elem? now.fields_of-self.held j ≢ Some 10);
   loop-at-measure = λ now. length now.fields_of-self.held - now.at;
+}
+
+abbrev pub referee-seats_ok {𝓁} : referee-seats_ok-given {𝓁, _}
+referee-seats_ok = record {
+  loop-seat = λ now. all (seat_ok now.cases) now.seat-iterator ≡ all (seat_ok now.cases) now.seats.now;
+}
+
+abbrev pub referee-scores_ok {𝓁} : referee-scores_ok-given {𝓁, _}
+referee-scores_ok = record {
+  loop-score = λ now. all (λ it. leb it.points.total 100) now.score-iterator
+      ≡ all (λ it. leb it.points.total 100) now.scores.now;
+}
+
+abbrev pub referee-text_ok {𝓁} : referee-text_ok-given {𝓁, _}
+referee-text_ok = record {
+  loop-c = λ now. all (λ c. leb 32 c && leb c 126) now.c-iterator ≡ all (λ c. leb 32 c && leb c 126) now.text.now;
 }

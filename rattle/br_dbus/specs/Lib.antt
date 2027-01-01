@@ -23,9 +23,13 @@ text (String.◌∷◌ c rest) = code c ∷ text rest
 abbrev pub line_path : (runtime id line : List ℕ) → List ℕ
 line_path runtime id line = runtime ++ text "/br-" ++ id ++ text "/" ++ line
 
+-- `env -i` starts QEMU without the user's environment variables. The machine is q35, which has no floppy drive, without
+-- its disk, keyboard, mouse and VMware parts.
 abbrev pub command : (runtime id kernel initrd : List ℕ) → List (List ℕ)
 command runtime id kernel initrd = [
+    text "/usr/bin/env", text "-i",
     text "/usr/bin/qemu-system-x86_64",
+    text "-machine", text "q35,vmport=off,i8042=off,sata=off,smbus=off,hpet=off",
     text "-nodefaults",
     text "-no-user-config",
     text "-display", text "none",
@@ -43,14 +47,14 @@ command runtime id kernel initrd = [
     text "-serial", text "unix:" ++ line_path runtime id (text "match") ++ text ",server=on,wait=on",
   ]
 
--- The arguments that QEMU reads as options. None of these adds a disk, a network card, a share, USB or a host device.
+-- The arguments that are options: `-i` is for `env`, and the rest for QEMU. None of these adds a disk, a network card, a share, USB or a host device.
 abbrev pub options : List (List ℕ) → List (List ℕ)
 options [] = []
 options (it ∷ rest) = cond (eqb (get_or it 0 0) 45) (it ∷ options rest) (options rest)
 
 abbrev pub only_options : List (List ℕ)
 only_options = [
-    text "-nodefaults", text "-no-user-config", text "-display", text "-accel", text "-cpu", text "-m",
+    text "-i", text "-machine", text "-nodefaults", text "-no-user-config", text "-display", text "-accel", text "-cpu", text "-m",
     text "-smp", text "-nic", text "-no-reboot", text "-sandbox", text "-kernel", text "-initrd",
     text "-append", text "-serial", text "-serial"
   ]
@@ -90,7 +94,8 @@ properties runtime id kernel initrd seconds = [
     yes "LockPersonality",
     yes "RestrictRealtime",
     yes "RestrictSUIDSGID",
-    -- What it can see: no process, network, device or file of the user, but for the kernel, the initrd and KVM
+    -- What it can see: no process, network, terminal, shared memory or device of the user but KVM, and of the folders
+    -- for users' files only the kernel and the initrd. It can still read /usr, and folders in / that aren't listed here.
     yes "PrivateUsers",
     set_to "PrivatePIDs" (Text (text "yes")),
     yes "PrivateNetwork",
@@ -109,7 +114,7 @@ properties runtime id kernel initrd seconds = [
           text "/boot", text "/etc", text "/home", text "/media", text "/mnt", text "/opt", text "/root",
           text "/run", text "/srv", text "/tmp", text "/var"
         ]),
-    set_to "InaccessiblePaths" (Texts [ text "/sys" ]),
+    set_to "InaccessiblePaths" (Texts [ text "/sys", text "/dev/pts", text "/dev/shm", text "-/dev/hugepages" ]),
     set_to "BindReadOnlyPaths" (Binds [ kernel, initrd ]),
     set_to "BindPaths" (Binds [ text "/dev/kvm" ]),
     set_to "RuntimeDirectory" (Texts [ text "br-" ++ id ]),

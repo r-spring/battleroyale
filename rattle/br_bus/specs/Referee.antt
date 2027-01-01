@@ -1,0 +1,71 @@
+-- What the host lets through of a match that the VM tells.
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.br_bus.types use referee-Course as Course
+from Rattle.br_rules.types use Copy, Jam, turn-Action as Action
+from Rattle.br_wire.types use
+    End, Ready, Round, Turn, event-Event as Event, event-Score as Score, event-Seat as Seat
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub all : {A : Type 0} → (A → Bool) → List A → Bool
+all _ [] = true
+all ok (it ∷ rest) = ok it && all ok rest
+
+-- ---- Each value is in range
+
+-- Printable ASCII, and no longer than an entry may be.
+abbrev pub text_ok : List ℕ → Bool
+text_ok text = all (λ c. leb 32 c && leb c 126) text && leb (length text) 160
+
+-- A target is one of the four seats.
+abbrev pub on_board : Action → Bool
+on_board (Jam target) = leb (suc target) 4
+on_board (Copy target) = leb (suc target) 4
+on_board _ = true
+
+abbrev pub seat_ok : ℕ → Seat → Bool
+seat_ok cases seat =
+    on_board seat.action && leb seat.passed cases && leb seat.blocked 3 && leb seat.points 100
+    && text_ok seat.text && text_ok seat.remark
+
+abbrev pub seats_ok : ℕ → List Seat → Bool
+seats_ok cases seats = all (seat_ok cases) seats && eqb (length seats) 4
+
+abbrev pub scores_ok : List Score → Bool
+scores_ok scores = all (λ score. leb score.points.total 100) scores && eqb (length scores) 4
+
+-- ---- Each event comes in its turn, and once
+
+abbrev pub fresh : (rounds turns cases : ℕ) → Course
+fresh rounds turns cases = record {
+  rounds = rounds; turns = turns; cases = cases; begun = false; round = 0; turn = 0;
+}
+
+abbrev pub next_round : Course → ℕ → Bool
+next_round c round = c.begun && eqb round (suc c.round) && leb round c.rounds
+
+abbrev pub due : Course → Event → Bool
+due c Ready = not c.begun
+due c (Turn round turn seats) =
+    next_round c round && eqb turn (suc c.turn) && leb turn c.turns && seats_ok c.cases seats
+due c (Round round scores) = next_round c round && eqb c.turn c.turns && scores_ok scores
+due c End = c.begun && eqb c.round c.rounds
+
+abbrev pub moved : Course → Event → Course
+moved c Ready = record {
+  rounds = c.rounds; turns = c.turns; cases = c.cases; begun = true; round = c.round; turn = c.turn;
+}
+moved c (Turn _ turn _) = record {
+  rounds = c.rounds; turns = c.turns; cases = c.cases; begun = c.begun; round = c.round; turn = turn;
+}
+moved c (Round round _) = record {
+  rounds = c.rounds; turns = c.turns; cases = c.cases; begun = c.begun; round = round; turn = 0;
+}
+moved c End = c
+
+-- A refused event changes nothing.
+abbrev pub after : Bool → Course → Event → Course
+after admitted c event = cond admitted (moved c event) c

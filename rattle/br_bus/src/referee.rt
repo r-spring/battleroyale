@@ -1,0 +1,204 @@
+//! Checks what the VM tells of a match, since a fighter may have taken the VM over, and puts it into the show.
+ghost { use Rattle.br_bus.specs.Referee as referee };
+
+use br_rules::turn::Action;
+use br_wire::{Event, Persona, Score, Seat};
+
+use crate::stage::{Fighter, Show};
+
+/// The house bots: a name, a style in words, and the style.
+pub const CAST: [(&str, &str, Persona); 4] = [
+    ("Sir Plus", "Speedrunner", Persona::Speedrunner),
+    ("Bug Duchess", "Chaos saboteur", Persona::Saboteur),
+    ("Captain Cache", "Fortress engineer", Persona::Fortress),
+    ("Copy Cat", "Spy", Persona::Spy),
+];
+
+/// The match that we asked for, and how far the VM has told it.
+#[derive(Clone, Copy)]
+pub struct Course {
+    rounds: u32,
+    turns: u32,
+    cases: usize,
+    begun: bool,
+    /// The rounds, and the turns of this round, that are over.
+    round: u32,
+    turn: u32,
+}
+
+impl Course {
+    #[total]
+    pub fn new(rounds: u32, turns: u32, cases: usize) -> Course
+        ensures { result ≡ referee.fresh rounds turns cases }
+    {
+        Course { rounds, turns, cases, begun: false, round: 0, turn: 0 }
+    }
+
+    /// Whether the event is the next one of this match, with every number in range and every text printable. So the VM
+    /// can't make us show more than the match has. Give up the VM after `false`.
+    #[total]
+    pub fn admit(&mut self, event: &Event) -> bool
+        ensures only_what_is_due { result ≡ referee.due self.old event.now }
+        ensures moves { self.new ≡ referee.after result self.old event.now }
+    {
+        match event {
+            Event::Ready => {
+                if self.begun {
+                    return false;
+                }
+                self.begun = true;
+                true
+            }
+            Event::Turn(round, turn, seats) => {
+                if !self.is_next_round(*round) || *turn <= self.turn || *turn - self.turn != 1 || *turn > self.turns
+                    || !seats_ok(seats, self.cases)
+                {
+                    return false;
+                }
+                self.turn = *turn;
+                true
+            }
+            Event::Round(round, scores) => {
+                if !self.is_next_round(*round) || self.turn != self.turns || !scores_ok(scores) {
+                    return false;
+                }
+                self.round = *round;
+                self.turn = 0;
+                true
+            }
+            Event::End => self.begun && self.round == self.rounds,
+        }
+    }
+
+    #[total]
+    fn is_next_round(&self, round: u32) -> bool
+        ensures { result ≡ referee.next_round self.now round }
+    {
+        self.begun && round > self.round && round - self.round == 1 && round <= self.rounds
+    }
+}
+
+#[total]
+fn seats_ok(seats: &[Seat], cases: usize) -> bool
+    ensures { result ≡ referee.seats_ok cases seats.now }
+{
+    for seat in seats {
+        if !seat_ok(seat, cases) {
+            return false;
+        }
+    }
+    seats.len() == 4
+}
+
+#[total]
+fn seat_ok(seat: &Seat, cases: usize) -> bool
+    ensures { result ≡ referee.seat_ok cases seat.now }
+{
+    let on_board = match seat.action { Action::Jam(target) | Action::Copy(target) => target < 4, _ => true };
+    on_board && seat.passed <= cases && seat.blocked <= 3 && seat.points <= 100 && text_ok(&seat.text) && text_ok(&seat.remark)
+}
+
+#[total]
+fn text_ok(text: &[u8]) -> bool
+    ensures { result ≡ referee.text_ok text.now }
+{
+    for &c in text {
+        if c < 32 || c > 126 {
+            return false;
+        }
+    }
+    text.len() <= 160
+}
+
+#[total]
+fn scores_ok(scores: &[Score]) -> bool
+    ensures { result ≡ referee.scores_ok scores.now }
+{
+    for score in scores {
+        if score.points.total > 100 {
+            return false;
+        }
+    }
+    scores.len() == 4
+}
+
+/// Seats the house bots, once the VM has answered.
+#[total]
+pub fn seat_cast(show: &mut Show) {
+    for (name, style, _) in CAST {
+        show.fighters.push(Fighter {
+            name: String::from(name),
+            style: String::from(style),
+            doing: String::new(),
+            score: 0,
+            passed: 0,
+            total: 0,
+            out: false,
+        });
+    }
+}
+
+/// Puts an event that `admit` let through into the show. The VM's own totals aren't used.
+#[total]
+pub fn tell(show: &mut Show, event: &Event) {
+    match event {
+        Event::Turn(round, turn, seats) => {
+            show.round = *round;
+            show.turn = *turn;
+            for (fighter, seat) in show.fighters.iter_mut().zip(seats) {
+                if *turn == 1 {
+                    fighter.total = fighter.total.saturating_add(fighter.score);
+                }
+                fighter.score = seat.points;
+                fighter.passed = if seat.passed <= 100 { seat.passed as u32 } else { 100 };
+                fighter.out = matches!(seat.action, Action::Out);
+                fighter.doing = doing(seat);
+                show.log.say(words(&[fighter.name.as_str(), " ", fighter.doing.as_str()]));
+                if !seat.remark.is_empty() {
+                    show.log.say(words(&[fighter.name.as_str(), ": “", readable(&seat.remark).as_str(), "”"]));
+                }
+            }
+        }
+        Event::Round(round, scores) => {
+            for (fighter, score) in show.fighters.iter_mut().zip(scores) {
+                fighter.score = score.points.total;
+            }
+            show.log.say(words(&["Round ", round.to_string().as_str(), " is over."]));
+        }
+        Event::Ready | Event::End => {}
+    }
+}
+
+/// What a fighter did, to read after its name.
+#[total]
+fn doing(seat: &Seat) -> String {
+    let after = if seat.hit { ", and was jammed" } else { "" };
+    match seat.action {
+        Action::Out => String::from("is out"),
+        Action::Miss => words(&["made no valid move", after]),
+        Action::Write => words(&["wrote ", readable(&seat.text).as_str(), after]),
+        Action::Jam(target) => words(&[if seat.landed { "jammed " } else { "failed to jam " }, name(target), after]),
+        Action::Copy(target) => words(&["copied ", name(target), after]),
+        Action::Restore => words(&["restored the last entry", after]),
+        Action::Guard => String::from(if seat.blocked > 0 { "guarded, and stopped a jam" } else { "guarded" }),
+    }
+}
+
+#[total]
+fn name(seat: usize) -> &'static str {
+    match CAST.get(seat) { Some((name, _, _)) => name, None => "nobody" }
+}
+
+#[total]
+fn readable(text: &[u8]) -> String {
+    match String::from_utf8(text.to_vec()) { Ok(it) => it, Err(_) => String::from("(unreadable)") }
+}
+
+#[total]
+fn words(parts: &[&str]) -> String {
+    let mut all = String::new();
+    for part in parts {
+        all.push_str(part);
+    }
+    all
+}

@@ -1,3 +1,4 @@
+pub mod Referee
 pub mod Stage
 pub from Rattle.br_bus.specs.Stage use *
 
