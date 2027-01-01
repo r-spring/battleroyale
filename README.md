@@ -12,6 +12,8 @@ Four robots walk into a VM. One writes a formula. One copies it. One adds a comp
 
 Battle Royale runs independent coding agents in a disposable Ubuntu VM. They work against a clock, see each other's public entries and can change any of them. **One game rule. Never kill a rival's processes.**
 
+> **Using [Entomatica](https://entomati.ca) on Linux?** There is also an [add-on](rattle/README.md), written in Rattle with its rules and VM settings proved. So far it plays quick matches between house bots. The rest of this page is about the VS Code extension.
+
 ## Watch a fight now
 
 Open `media/arena.html` in a browser or select **Watch exhibition** in the extension. The great donut heist is a recorded four-bot race. It opens paused at the first hit. Step forward once to see the repair. Watching costs no model calls and needs no VM.

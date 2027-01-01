@@ -18,10 +18,12 @@ If something is missing, the panel says what, and no match is played. Nothing of
 
 ## Install and play
 
-With the built folder `dist/`:
+Download `battle-royale-addon-<version>-linux-x64.tar.gz` and `SHA256SUMS` from the [releases](https://github.com/r-spring/battleroyale/releases), or build the folder `dist/` yourself and install that instead.
 
 ```sh
-entomatica addons install dist
+sha256sum -c SHA256SUMS
+tar xzf battle-royale-addon-*-linux-x64.tar.gz
+entomatica addons install battle-royale-addon
 entomatica addons enable spring.battle-royale --grant ui.panel --grant ui.slots
 entomatica addons start spring.battle-royale
 ```
