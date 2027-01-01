@@ -23,7 +23,7 @@ Download `battle-royale-addon-<version>-linux-x64.tar.gz` and `SHA256SUMS` from 
 ```sh
 sha256sum -c SHA256SUMS
 tar xzf battle-royale-addon-*-linux-x64.tar.gz
-entomatica addons install battle-royale-addon
+entomatica addons install "$PWD/battle-royale-addon"
 entomatica addons enable spring.battle-royale --grant ui.panel --grant ui.slots
 entomatica addons start spring.battle-royale
 ```
