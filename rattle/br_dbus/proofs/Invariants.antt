@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.br_dbus.crate.given use
+    encode-auth-given, encode-put_binds-given, encode-put_empties-given, encode-put_properties-given,
+    encode-put_strs-given, parse-auth_reply-given, parse-parse-given, unit-id_ok-given, unit-path_ok-given
+from Rattle.br_dbus.specs use all, is_id_byte, is_plain, joined, put_bind, put_empty, put_property, put_str
+from native.List use length
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub encode-auth {𝓁} : encode-auth-given {𝓁, _}
+encode-auth = record {
+  loop-rest = λ now. ⊤;
+  loop-rest-measure = λ now. now.rest;
+  loop-digits = λ now. ⊤;
+  loop-digits-measure = λ now. length now.digits;
+}
+
+-- What is written, then what is left, is the whole.
+abbrev pub encode-put_strs {𝓁} : encode-put_strs-given {𝓁, _}
+encode-put_strs = record {
+  loop-it = λ now. joined put_str now.items now.it-iterator ≡ joined put_str [] now.list.now;
+}
+
+abbrev pub encode-put_empties {𝓁} : encode-put_empties-given {𝓁, _}
+encode-put_empties = record {
+  loop-it = λ now. joined put_empty now.items now.it-iterator ≡ joined put_empty [] now.list.now;
+}
+
+abbrev pub encode-put_binds {𝓁} : encode-put_binds-given {𝓁, _}
+encode-put_binds = record {
+  loop-it = λ now. joined put_bind now.items now.it-iterator ≡ joined put_bind [] now.list.now;
+}
+
+abbrev pub encode-put_properties {𝓁} : encode-put_properties-given {𝓁, _}
+encode-put_properties = record {
+  loop-it = λ now. joined put_property now.items now.it-iterator ≡ joined put_property [] now.all.now;
+}
+
+abbrev pub unit-path_ok {𝓁} : unit-path_ok-given {𝓁, _}
+unit-path_ok = record {
+  loop-c = λ now. all is_plain now.c-iterator ≡ all is_plain now.path.now;
+}
+
+abbrev pub unit-id_ok {𝓁} : unit-id_ok-given {𝓁, _}
+unit-id_ok = record {
+  loop-c = λ now. all is_id_byte now.c-iterator ≡ all is_id_byte now.id.now;
+}
+
+abbrev pub parse-auth_reply {𝓁} : parse-auth_reply-given {𝓁, _}
+parse-auth_reply = record {
+  loop-i = λ now. now.i ≤ length now.buf.now;
+  loop-i-measure = λ now. length now.buf - now.i;
+}
+
+abbrev pub parse-parse {𝓁} : parse-parse-given {𝓁, _}
+parse-parse = record {
+  loop-i = λ now. (now.end ≤ 65552) × (now.end ≤ now.size) × (now.size ≤ length now.buf.now) × (16 ≤ now.size);
+  loop-i-measure = λ now. now.end - now.i;
+}

@@ -1,0 +1,273 @@
+-- What br_dbus promises. Read `command` (V1) and `properties` (V2) first: they are the VM.
+
+from Prim.Native.Char use code
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.br_dbus.types use Binds, Empties, Filter, Flag, Long, Message, parse-Parsed, Property, Run, Text, Texts, Value, Word
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.Bool use eqb, leb
+from native.List use get_or, length, replicate
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The bytes of an ASCII text.
+abbrev pub text : String → List ℕ
+text String.[] = []
+text (String.◌∷◌ c rest) = code c ∷ text rest
+
+-- ---- V1: QEMU's command line
+
+-- One of the VM's two serial lines, a socket in the unit's own runtime folder.
+abbrev pub line_path : (runtime id line : List ℕ) → List ℕ
+line_path runtime id line = runtime ++ text "/br-" ++ id ++ text "/" ++ line
+
+abbrev pub command : (runtime id kernel initrd : List ℕ) → List (List ℕ)
+command runtime id kernel initrd = [
+    text "/usr/bin/qemu-system-x86_64",
+    text "-nodefaults",
+    text "-no-user-config",
+    text "-display", text "none",
+    text "-accel", text "kvm",
+    text "-cpu", text "host",
+    text "-m", text "512M",
+    text "-smp", text "1",
+    text "-nic", text "none",
+    text "-no-reboot",
+    text "-sandbox", text "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+    text "-kernel", kernel,
+    text "-initrd", initrd,
+    text "-append", text "console=ttyS0 quiet panic=-1",
+    text "-serial", text "unix:" ++ line_path runtime id (text "console") ++ text ",server=on,wait=off",
+    text "-serial", text "unix:" ++ line_path runtime id (text "match") ++ text ",server=on,wait=on",
+  ]
+
+-- The arguments that QEMU reads as options. None of these adds a disk, a network card, a share, USB or a host device.
+abbrev pub options : List (List ℕ) → List (List ℕ)
+options [] = []
+options (it ∷ rest) = cond (eqb (get_or it 0 0) 45) (it ∷ options rest) (options rest)
+
+abbrev pub only_options : List (List ℕ)
+only_options = [
+    text "-nodefaults", text "-no-user-config", text "-display", text "-accel", text "-cpu", text "-m",
+    text "-smp", text "-nic", text "-no-reboot", text "-sandbox", text "-kernel", text "-initrd",
+    text "-append", text "-serial", text "-serial"
+  ]
+
+-- ---- V2: the unit's limits and sandbox, as systemd.exec(5) and systemd.resource-control(5) name them
+
+abbrev pub unit_name : (id : List ℕ) → List ℕ
+unit_name id = text "br-" ++ id ++ text ".service"
+
+abbrev pub set_to : String → Value → Property
+set_to name value = record { name = text name; value = value; }
+
+abbrev pub yes : String → Property
+yes name = set_to name (Flag true)
+
+abbrev pub properties : (runtime id kernel initrd : List ℕ) (seconds : ℕ) → List Property
+properties runtime id kernel initrd seconds = [
+    set_to "Description" (Text (text "Battle Royale VM")),
+    set_to "Type" (Text (text "exec")),
+    set_to "CollectMode" (Text (text "inactive-or-failed")),
+    -- Limits
+    set_to "RuntimeMaxUSec" (Long (seconds * 1000000)),
+    set_to "TimeoutStopUSec" (Long 5000000),
+    set_to "MemoryMax" (Long 805306368),
+    set_to "MemorySwapMax" (Long 0),
+    set_to "TasksMax" (Long 32),
+    set_to "LimitCORE" (Long 0),
+    -- What it may do
+    yes "NoNewPrivileges",
+    set_to "CapabilityBoundingSet" (Long 0),
+    set_to "RestrictNamespaces" (Long 0),
+    set_to "RestrictAddressFamilies" (Filter true [ text "AF_UNIX" ]),
+    set_to "SystemCallArchitectures" (Texts [ text "native" ]),
+    set_to "SystemCallFilter" (Filter true [ text "@system-service" ]),
+    set_to "SystemCallFilter" (Filter false [ text "@privileged", text "@resources" ]),
+    yes "MemoryDenyWriteExecute",
+    yes "LockPersonality",
+    yes "RestrictRealtime",
+    yes "RestrictSUIDSGID",
+    -- What it can see: no process, network, device or file of the user, but for the kernel, the initrd and KVM
+    yes "PrivateUsers",
+    set_to "PrivatePIDs" (Text (text "yes")),
+    yes "PrivateNetwork",
+    yes "PrivateIPC",
+    yes "PrivateDevices",
+    yes "ProtectKernelTunables",
+    yes "ProtectKernelModules",
+    yes "ProtectKernelLogs",
+    yes "ProtectControlGroups",
+    yes "ProtectClock",
+    yes "ProtectHostname",
+    set_to "ProtectSystem" (Text (text "strict")),
+    set_to "TemporaryFileSystem"
+      (Empties
+        [
+          text "/boot", text "/etc", text "/home", text "/media", text "/mnt", text "/opt", text "/root",
+          text "/run", text "/srv", text "/tmp", text "/var"
+        ]),
+    set_to "InaccessiblePaths" (Texts [ text "/sys" ]),
+    set_to "BindReadOnlyPaths" (Binds [ kernel, initrd ]),
+    set_to "BindPaths" (Binds [ text "/dev/kvm" ]),
+    set_to "RuntimeDirectory" (Texts [ text "br-" ++ id ]),
+    set_to "RuntimeDirectoryMode" (Word 448),
+    set_to "UMask" (Word 63),
+    set_to "ExecStartEx" (Run (command runtime id kernel initrd)),
+  ]
+
+-- ---- What is accepted
+
+abbrev pub all : (ℕ → Bool) → List ℕ → Bool
+all _ [] = true
+all ok (c ∷ rest) = ok c && all ok rest
+
+-- No ASCII control character, and no comma, since QEMU splits options there.
+abbrev pub is_plain : ℕ → Bool
+is_plain c = leb 32 c && (leb c 43 || (leb 45 c && (leb c 126 || leb 128 c)))
+
+abbrev pub IsPath : (most : ℕ) → List ℕ → Type 0
+IsPath most path = (length path ≤ most) × (get_or path 0 0 ≡ 47) × (all is_plain path ≡ true)
+
+abbrev pub is_id_byte : ℕ → Bool
+is_id_byte c = (leb 48 c && leb c 57) || (leb 97 c && leb c 122)
+
+abbrev pub IsId : List ℕ → Type 0
+IsId id = (1 ≤ length id) × (length id ≤ 24) × (all is_id_byte id ≡ true)
+
+-- A socket's path has to fit in 107 bytes.
+abbrev pub Allowed : (runtime id kernel initrd : List ℕ) (seconds : ℕ) → Type 0
+Allowed runtime id kernel initrd seconds =
+    IsPath 64 runtime × IsId id × IsPath 4095 kernel × IsPath 4095 initrd × (1 ≤ seconds) × (seconds ≤ 900)
+
+-- ---- Checks of the lists above
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (a ∷ left) (b ∷ right) = eqb a b && same left right
+same _ _ = false
+
+-- Each value that a property is given.
+abbrev pub values_of : (name : List ℕ) → List Property → List Value
+values_of _ [] = []
+values_of name (it ∷ rest) = cond (same name it.name) (it.value ∷ values_of name rest) (values_of name rest)
+
+abbrev pub Limited : List Property → Type 0
+Limited all =
+    ((memory : ℕ) × (values_of (text "MemoryMax") all ≡ [ Long memory ]) × (1 ≤ memory) × (memory ≤ 1073741824))
+    × ((time : ℕ) × (values_of (text "RuntimeMaxUSec") all ≡ [ Long time ]) × (1000000 ≤ time) × (time ≤ 900000000))
+
+-- ---- D-Bus, little-endian. Each function appends, since padding depends on the position.
+
+abbrev pub pad : (n : ℕ) → List ℕ → List ℕ
+pad n out = out ++ replicate ((n - length out % n) % n) 0
+
+abbrev pub put_u32 : List ℕ → ℕ → List ℕ
+put_u32 out v = pad 4 out ++ little_endian 4 v
+
+abbrev pub put_u64 : List ℕ → ℕ → List ℕ
+put_u64 out v = pad 8 out ++ little_endian 8 v
+
+-- A length is far below 2^32 here.
+abbrev pub put_len : List ℕ → ℕ → List ℕ
+put_len out n = put_u32 out (n % 4294967296)
+
+abbrev pub put_str : List ℕ → List ℕ → List ℕ
+put_str out s = put_len out (length s) ++ s ++ [ 0 ]
+
+abbrev pub put_sig : List ℕ → List ℕ → List ℕ
+put_sig out s = out ++ [ length s % 256 ] ++ s ++ [ 0 ]
+
+abbrev pub put_flag : List ℕ → Bool → List ℕ
+put_flag out flag = put_u32 out (cond flag 1 0)
+
+abbrev pub put_array : List ℕ → (align : ℕ) → (items : List ℕ) → List ℕ
+put_array out align items = pad align (put_len out (length items)) ++ items
+
+abbrev pub joined : {A : Type 0} → (List ℕ → A → List ℕ) → List ℕ → List A → List ℕ
+joined _ out [] = out
+joined put out (it ∷ rest) = joined put (put out it) rest
+
+abbrev pub put_strs : List ℕ → List (List ℕ) → List ℕ
+put_strs out list = put_array out 4 (joined put_str [] list)
+
+abbrev pub put_empty : List ℕ → List ℕ → List ℕ
+put_empty out path = put_str (put_str (pad 8 out) path) (text "ro")
+
+-- The same path inside, no failure ignored, and no flags.
+abbrev pub put_bind : List ℕ → List ℕ → List ℕ
+put_bind out path = put_u64 (put_flag (put_str (put_str (pad 8 out) path) path) false) 0
+
+abbrev pub first : List (List ℕ) → List ℕ
+first [] = []
+first (it ∷ _) = it
+
+-- systemd would otherwise replace a `$NAME` in an argument.
+abbrev pub put_run : List (List ℕ) → List ℕ
+put_run command = put_strs (put_strs (put_str [] (first command)) command) [ text "no-env-expand" ]
+
+abbrev pub put_value : List ℕ → Value → List ℕ
+put_value out (Text s) = put_str (put_sig out (text "s")) s
+put_value out (Word v) = put_u32 (put_sig out (text "u")) v
+put_value out (Long v) = put_u64 (put_sig out (text "t")) v
+put_value out (Flag v) = put_flag (put_sig out (text "b")) v
+put_value out (Texts list) = put_strs (put_sig out (text "as")) list
+put_value out (Filter allow list) = put_strs (put_flag (pad 8 (put_sig out (text "(bas)"))) allow) list
+put_value out (Empties list) = put_array (put_sig out (text "a(ss)")) 8 (joined put_empty [] list)
+put_value out (Binds list) = put_array (put_sig out (text "a(ssbt)")) 8 (joined put_bind [] list)
+put_value out (Run command) = put_array (put_sig out (text "a(sasas)")) 8 (put_run command)
+
+abbrev pub put_property : List ℕ → Property → List ℕ
+put_property out it = put_value (put_str (pad 8 out) it.name) it.value
+
+abbrev pub put_field : List ℕ → (kind : ℕ) → (signature value : List ℕ) → List ℕ
+put_field out kind signature value = put_str (put_sig (pad 8 out ++ [ kind ]) signature) value
+
+abbrev pub message : (serial : ℕ) (fields body : List ℕ) → List ℕ
+message serial fields body =
+    pad 8 (
+      put_array ([ 108, 1, 0, 1 ] ++ little_endian 4 (length body % 4294967296) ++ little_endian 4 serial) 8
+        fields)
+    ++ body
+
+-- A method call to systemd's user manager.
+abbrev pub call : (serial : ℕ) (member signature body : List ℕ) → List ℕ
+call serial member signature body =
+    let to = put_field [] 1 (text "o") (text "/org/freedesktop/systemd1") in
+    let of = put_field to 2 (text "s") (text "org.freedesktop.systemd1.Manager") in
+    let named = put_field of 3 (text "s") member in
+    let at = put_field named 6 (text "s") (text "org.freedesktop.systemd1") in
+    message serial (put_sig (put_sig (pad 8 at ++ [ 8 ]) (text "g")) signature) body
+
+abbrev pub get_body : (id : List ℕ) → List ℕ
+get_body id = put_str [] (unit_name id)
+
+abbrev pub stop_body : (id : List ℕ) → List ℕ
+stop_body id = put_str (get_body id) (text "replace")
+
+abbrev pub start_body : (runtime id kernel initrd : List ℕ) (seconds : ℕ) → List ℕ
+start_body runtime id kernel initrd seconds =
+    put_array (
+      put_array (put_str (get_body id) (text "fail")) 8
+        (joined put_property [] (properties runtime id kernel initrd seconds))) 8 []
+
+abbrev pub Starts : (serial : ℕ) (runtime id kernel initrd : List ℕ) (seconds : ℕ) → Option (List ℕ) → Type 0
+Starts serial runtime id kernel initrd seconds (some bytes) =
+    Allowed runtime id kernel initrd seconds
+    × (bytes
+      ≡ call serial (text "StartTransientUnit") (text "ssa(sv)a(sa(sv))")
+        (start_body runtime id kernel initrd seconds))
+Starts serial runtime id kernel initrd seconds none = ¬ (Allowed runtime id kernel initrd seconds)
+
+-- Stops the unit, or asks whether it is there.
+abbrev pub Calls : (body : List ℕ → List ℕ) (serial : ℕ) (member signature id : List ℕ) → Option (List ℕ) → Type 0
+Calls body serial member signature id (some bytes) = IsId id × (bytes ≡ call serial member signature (body id))
+Calls body serial member signature id none = ¬ (IsId id)
+
+-- ---- Reading: a message takes at least its header, and no more bytes than there are.
+
+abbrev pub Within : (available : ℕ) → parse-Parsed → Type 0
+Within available (Message size _) = (16 ≤ size) × (size ≤ available)
+Within _ _ = Unit {0}

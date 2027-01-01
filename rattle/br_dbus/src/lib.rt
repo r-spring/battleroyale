@@ -1,0 +1,43 @@
+//! The D-Bus bytes that ask systemd's user manager to start, stop and look for the VM. No IO.
+//!
+//! What the VM is, is one list each in `specs/Lib.antt`: `command`, QEMU's arguments, and `properties`, its limits
+//! and its sandbox. It needs systemd 257: an older one refuses a property, and then nothing starts.
+#![total]
+#![targets("x86_64-linux")]
+
+mod encode;
+mod parse;
+mod unit;
+
+pub use encode::{BEGIN, auth, hello};
+pub use parse::{Parsed, Reply, auth_reply, is_gone, parse};
+pub use unit::{command, get, id_ok, line_path, path_ok, properties, start, stop};
+
+/// A unit's property and its value, by D-Bus type.
+#[derive(Drop)]
+pub struct Property {
+    pub name: Vec<u8>,
+    pub value: Value,
+}
+
+#[derive(Drop)]
+pub enum Value {
+    /// `s`
+    Text(Vec<u8>),
+    /// `u`
+    Word(u32),
+    /// `t`
+    Long(u64),
+    /// `b`
+    Flag(bool),
+    /// `as`
+    Texts(Vec<Vec<u8>>),
+    /// `(bas)`: allow only these, or deny these
+    Filter(bool, Vec<Vec<u8>>),
+    /// `a(ss)`: folders to cover with an empty one that is read-only
+    Empties(Vec<Vec<u8>>),
+    /// `a(ssbt)`: paths to show at the same place
+    Binds(Vec<Vec<u8>>),
+    /// `a(sasas)`: a program and its arguments, the first being the program
+    Run(Vec<Vec<u8>>),
+}

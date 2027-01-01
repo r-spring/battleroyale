@@ -1,0 +1,238 @@
+//! Writing messages. Each function appends, since padding depends on the position.
+
+use crate::{Property, Value};
+
+/// Sent once the bus has accepted `auth`, before any message.
+pub const BEGIN: &[u8] = b"BEGIN\r\n";
+
+/// Opens the connection: a zero byte, and the user's id in decimal, whose digits are then written in hexadecimal.
+pub fn auth(uid: u32) -> Vec<u8> {
+    let mut digits = Vec::new();
+    let mut rest = uid;
+    while rest > 9 {
+        digits.push((rest % 10) as u8);
+        rest /= 10;
+    }
+    digits.push(rest as u8);
+    let mut out = b"\0AUTH EXTERNAL ".to_vec();
+    while let Some(digit) = digits.pop() {
+        out.push(b'3');
+        out.push(digit.wrapping_add(b'0'));
+    }
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
+/// The first message, with the serial 1. The bus answers it with our name.
+pub fn hello() -> Vec<u8> {
+    let mut fields = Vec::new();
+    put_field(&mut fields, 1, b"o", b"/org/freedesktop/DBus");
+    put_field(&mut fields, 2, b"s", b"org.freedesktop.DBus");
+    put_field(&mut fields, 3, b"s", b"Hello");
+    put_field(&mut fields, 6, b"s", b"org.freedesktop.DBus");
+    message(1, &fields, &[])
+}
+
+/// A method call to systemd's user manager.
+pub(crate) fn call(serial: u32, member: &[u8], signature: &[u8], body: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.call serial member.now signature.now body.now }
+{
+    let mut fields = Vec::new();
+    put_field(&mut fields, 1, b"o", b"/org/freedesktop/systemd1");
+    put_field(&mut fields, 2, b"s", b"org.freedesktop.systemd1.Manager");
+    put_field(&mut fields, 3, b"s", member);
+    put_field(&mut fields, 6, b"s", b"org.freedesktop.systemd1");
+    pad(&mut fields, 8);
+    fields.push(8);
+    put_sig(&mut fields, b"g");
+    put_sig(&mut fields, signature);
+    message(serial, &fields, body)
+}
+
+fn message(serial: u32, fields: &[u8], body: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.message serial fields.now body.now }
+{
+    let mut out = vec![108, 1, 0, 1];
+    out.extend_from_slice(&((body.len() % 0x1_0000_0000) as u32).to_le_bytes());
+    out.extend_from_slice(&serial.to_le_bytes());
+    put_array(&mut out, 8, fields);
+    pad(&mut out, 8);
+    out.extend_from_slice(body);
+    out
+}
+
+fn put_field(out: &mut Vec<u8>, kind: u8, signature: &[u8], value: &[u8])
+    ensures { out.new ≡ specs.put_field out.old kind signature.now value.now }
+{
+    pad(out, 8);
+    out.push(kind);
+    put_sig(out, signature);
+    put_str(out, value);
+}
+
+pub(crate) fn put_properties(out: &mut Vec<u8>, all: &[Property])
+    ensures { out.new ≡ specs.put_array out.old 8 (specs.joined specs.put_property [] all.now) }
+{
+    let mut items = Vec::new();
+    for it in all {
+        pad(&mut items, 8);
+        put_str(&mut items, &it.name);
+        put_value(&mut items, &it.value);
+    }
+    put_array(out, 8, &items);
+}
+
+fn put_value(out: &mut Vec<u8>, value: &Value)
+    ensures { out.new ≡ specs.put_value out.old value.now }
+{
+    match value {
+        Value::Text(s) => {
+            put_sig(out, b"s");
+            put_str(out, s);
+        }
+        Value::Word(v) => {
+            put_sig(out, b"u");
+            put_u32(out, *v);
+        }
+        Value::Long(v) => {
+            put_sig(out, b"t");
+            put_u64(out, *v);
+        }
+        Value::Flag(v) => {
+            put_sig(out, b"b");
+            put_flag(out, *v);
+        }
+        Value::Texts(list) => {
+            put_sig(out, b"as");
+            put_strs(out, list);
+        }
+        Value::Filter(allow, list) => {
+            put_sig(out, b"(bas)");
+            pad(out, 8);
+            put_flag(out, *allow);
+            put_strs(out, list);
+        }
+        Value::Empties(list) => {
+            put_sig(out, b"a(ss)");
+            put_empties(out, list);
+        }
+        Value::Binds(list) => {
+            put_sig(out, b"a(ssbt)");
+            put_binds(out, list);
+        }
+        Value::Run(command) => {
+            put_sig(out, b"a(sasas)");
+            put_run(out, command);
+        }
+    }
+}
+
+fn put_strs(out: &mut Vec<u8>, list: &[Vec<u8>])
+    ensures { out.new ≡ specs.put_strs out.old list.now }
+{
+    let mut items = Vec::new();
+    for it in list {
+        put_str(&mut items, it);
+    }
+    put_array(out, 4, &items);
+}
+
+fn put_empties(out: &mut Vec<u8>, list: &[Vec<u8>])
+    ensures { out.new ≡ specs.put_array out.old 8 (specs.joined specs.put_empty [] list.now) }
+{
+    let mut items = Vec::new();
+    for it in list {
+        pad(&mut items, 8);
+        put_str(&mut items, it);
+        put_str(&mut items, b"ro");
+    }
+    put_array(out, 8, &items);
+}
+
+fn put_binds(out: &mut Vec<u8>, list: &[Vec<u8>])
+    ensures { out.new ≡ specs.put_array out.old 8 (specs.joined specs.put_bind [] list.now) }
+{
+    let mut items = Vec::new();
+    for it in list {
+        pad(&mut items, 8);
+        put_str(&mut items, it);
+        put_str(&mut items, it);
+        put_flag(&mut items, false);
+        put_u64(&mut items, 0);
+    }
+    put_array(out, 8, &items);
+}
+
+fn put_run(out: &mut Vec<u8>, command: &[Vec<u8>])
+    ensures { out.new ≡ specs.put_array out.old 8 (specs.put_run command.now) }
+{
+    let mut items = Vec::new();
+    if command.len() > 0 {
+        put_str(&mut items, &command[0]);
+    } else {
+        put_str(&mut items, b"");
+    }
+    put_strs(&mut items, command);
+    put_strs(&mut items, &[b"no-env-expand".to_vec()]);
+    put_array(out, 8, &items);
+}
+
+/// `items` starts at a multiple of `align`, and nothing in it is aligned to more, so its own padding is right.
+pub(crate) fn put_array(out: &mut Vec<u8>, align: usize, items: &[u8])
+    requires { 0 < align }
+    ensures { out.new ≡ specs.put_array out.old align items.now }
+{
+    put_len(out, items.len());
+    pad(out, align);
+    out.extend_from_slice(items);
+}
+
+pub(crate) fn put_str(out: &mut Vec<u8>, s: &[u8])
+    ensures { out.new ≡ specs.put_str out.old s.now }
+{
+    put_len(out, s.len());
+    out.extend_from_slice(s);
+    out.push(0);
+}
+
+fn put_sig(out: &mut Vec<u8>, s: &[u8])
+    ensures { out.new ≡ specs.put_sig out.old s.now }
+{
+    out.push((s.len() % 256) as u8);
+    out.extend_from_slice(s);
+    out.push(0);
+}
+
+fn put_flag(out: &mut Vec<u8>, flag: bool)
+    ensures { out.new ≡ specs.put_flag out.old flag }
+{
+    put_u32(out, if flag { 1 } else { 0 });
+}
+
+fn put_len(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ specs.put_len out.old n }
+{
+    put_u32(out, (n % 0x1_0000_0000) as u32);
+}
+
+fn put_u32(out: &mut Vec<u8>, v: u32)
+    ensures { out.new ≡ specs.put_u32 out.old v }
+{
+    pad(out, 4);
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_u64(out: &mut Vec<u8>, v: u64)
+    ensures { out.new ≡ specs.put_u64 out.old v }
+{
+    pad(out, 8);
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn pad(out: &mut Vec<u8>, n: usize)
+    requires { 0 < n }
+    ensures { out.new ≡ specs.pad n out.old }
+{
+    let zeros = vec![0; (n - out.len() % n) % n];
+    out.extend_from_slice(&zeros);
+}

@@ -1,0 +1,124 @@
+//! Reading what the bus sends. Its bytes are bounded, and anything unexpected is `Bad`.
+
+/// The most bytes of a message's fields, and of its body.
+const MOST: usize = 65536;
+
+#[derive(Drop)]
+pub enum Parsed {
+    /// The message isn't all there yet.
+    More,
+    /// Not a message that we can read. Give up the connection.
+    Bad,
+    /// A message, and how many bytes it took.
+    Message(usize, Reply),
+}
+
+/// The number is the serial of the call that it answers.
+#[derive(Drop)]
+pub enum Reply {
+    Return(u32),
+    /// With the error's name.
+    Error(u32, String),
+    /// A signal, or a call to us.
+    Other,
+}
+
+/// Whether the bus has accepted `auth`, once its line is all there.
+pub fn auth_reply(buf: &[u8]) -> Option<bool> {
+    let mut i = 0;
+    while i < buf.len() {
+        if buf[i] == b'\n' {
+            return Some(i >= 3 && buf[0] == b'O' && buf[1] == b'K' && buf[2] == b' ');
+        }
+        i += 1;
+    }
+    if buf.len() > MOST { Some(false) } else { None }
+}
+
+/// Whether this says that the unit that `get(serial, ..)` asked for has ended and been cleaned up.
+pub fn is_gone(reply: &Reply, serial: u32) -> bool {
+    match reply {
+        Reply::Error(to, name) => *to == serial && name.as_str() == "org.freedesktop.systemd1.NoSuchUnit",
+        _ => false,
+    }
+}
+
+/// Reads the first message of `buf`.
+pub fn parse(buf: &[u8]) -> Parsed
+    ensures { specs.Within (length buf.now) result }
+{
+    if buf.len() < 16 {
+        return Parsed::More;
+    }
+    let (fields, body) = (read_u32(buf, 12), read_u32(buf, 4));
+    if buf[0] != b'l' || buf[3] != 1 || fields > MOST || body > MOST {
+        return Parsed::Bad;
+    }
+    let end = 16 + fields;
+    let size = up(end, 8) + body;
+    if buf.len() < size {
+        return Parsed::More;
+    }
+    let (mut to, mut name) = (None, None);
+    let mut i = 16;
+    while i < end {
+        i = up(i, 8);
+        // Each field is its kind, a signature of one type, and a value of at least two bytes.
+        if end < i + 6 || buf[i + 1] != 1 || buf[i + 3] != 0 {
+            return Parsed::Bad;
+        }
+        let (kind, signature) = (buf[i], buf[i + 2]);
+        i += 4;
+        if signature == b'g' {
+            i += 2 + buf[i] as usize;
+        } else {
+            if end < i + 4 {
+                return Parsed::Bad;
+            }
+            let value = read_u32(buf, i);
+            i += 4;
+            if signature == b'u' {
+                if kind == 5 {
+                    to = Some(value as u32);
+                }
+            } else if signature == b's' || signature == b'o' {
+                if end <= i + value {
+                    return Parsed::Bad;
+                }
+                if kind == 4 {
+                    match String::from_utf8(buf[i..i + value].to_vec()) {
+                        Ok(text) => name = Some(text),
+                        Err(_) => return Parsed::Bad,
+                    }
+                }
+                i += value + 1;
+            } else {
+                return Parsed::Bad;
+            }
+        }
+    }
+    if i != end {
+        return Parsed::Bad;
+    }
+    match (buf[1], to, name) {
+        (2, Some(to), _) => Parsed::Message(size, Reply::Return(to)),
+        (3, Some(to), Some(name)) => Parsed::Message(size, Reply::Error(to, name)),
+        (1, _, _) | (4, _, _) => Parsed::Message(size, Reply::Other),
+        _ => Parsed::Bad,
+    }
+}
+
+/// The next multiple of `n`.
+fn up(i: usize, n: usize) -> usize
+    requires { (0 < n) × (n ≤ 8) × (i ≤ 1000000) }
+    ensures { (i ≤ result) × (result < i + n) }
+{
+    i + (n - i % n) % n
+}
+
+fn read_u32(buf: &[u8], i: usize) -> usize
+    requires { i + 3 < length buf.now }
+    ensures { result < 4294967296 }
+{
+    u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize
+}

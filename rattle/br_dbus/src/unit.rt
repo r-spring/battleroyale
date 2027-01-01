@@ -1,0 +1,228 @@
+//! The VM's unit. Its two lists follow `command` and `properties` in `specs/Lib.antt`.
+
+use crate::encode::{call, put_array, put_properties, put_str};
+use crate::{Property, Value};
+
+ghost { from native.List use get_or };
+
+/// The message that starts the VM, or `None` if an argument isn't allowed (`specs.Allowed`).
+///
+/// `runtime` is the user's runtime folder (`$XDG_RUNTIME_DIR`), where systemd makes `br-<id>` for the two sockets and
+/// removes it once the VM has gone. QEMU opens `line_path(.., "console")`, then waits on `line_path(.., "match")`
+/// until someone connects, so connect to both in that order. `serial` must not be 0.
+pub fn start(serial: u32, runtime: &str, id: &str, kernel: &str, initrd: &str, seconds: u32) -> Option<Vec<u8>>
+    ensures { specs.Starts serial runtime.now id.now kernel.now initrd.now seconds result }
+{
+    if !path_ok(runtime, 64)
+        || !id_ok(id)
+        || !path_ok(kernel, 4095)
+        || !path_ok(initrd, 4095)
+        || seconds < 1
+        || seconds > 900
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    put_str(&mut body, &unit_name(id));
+    put_str(&mut body, b"fail");
+    put_properties(&mut body, &properties(runtime, id, kernel, initrd, seconds));
+    put_array(&mut body, 8, &[]);
+    Some(call(serial, b"StartTransientUnit", b"ssa(sv)a(sa(sv))", &body))
+}
+
+/// Ends the VM: SIGTERM, and SIGKILL 5 seconds later.
+pub fn stop(serial: u32, id: &str) -> Option<Vec<u8>>
+    ensures { specs.Calls specs.stop_body serial (specs.text "StopUnit") (specs.text "ss") id.now result }
+{
+    if !id_ok(id) {
+        return None;
+    }
+    let mut body = Vec::new();
+    put_str(&mut body, &unit_name(id));
+    put_str(&mut body, b"replace");
+    Some(call(serial, b"StopUnit", b"ss", &body))
+}
+
+/// Asks for the unit. The answer is an error that `is_gone` knows once the VM has ended and systemd has cleaned up.
+pub fn get(serial: u32, id: &str) -> Option<Vec<u8>>
+    ensures { specs.Calls specs.get_body serial (specs.text "GetUnit") (specs.text "s") id.now result }
+{
+    if !id_ok(id) {
+        return None;
+    }
+    let mut body = Vec::new();
+    put_str(&mut body, &unit_name(id));
+    Some(call(serial, b"GetUnit", b"s", &body))
+}
+
+pub fn path_ok(path: &str, most: usize) -> bool
+    ensures { result ≡ true ↔ specs.IsPath most path.now }
+{
+    let bytes = path.as_bytes();
+    if bytes.len() == 0 || bytes.len() > most || bytes[0] != b'/' {
+        return false;
+    }
+    for &c in bytes {
+        if c < 32 || c == b',' || c == 127 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn id_ok(id: &str) -> bool
+    ensures { result ≡ true ↔ specs.IsId id.now }
+{
+    let bytes = id.as_bytes();
+    if bytes.len() == 0 || bytes.len() > 24 {
+        return false;
+    }
+    for &c in bytes {
+        if !((b'0' <= c && c <= b'9') || (b'a' <= c && c <= b'z')) {
+            return false;
+        }
+    }
+    true
+}
+
+fn text(s: &str) -> Vec<u8>
+    ensures { result ≡ s.now }
+{
+    s.as_bytes().to_vec()
+}
+
+fn unit_name(id: &str) -> Vec<u8>
+    ensures { result ≡ specs.unit_name id.now }
+{
+    let mut out = b"br-".to_vec();
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(b".service");
+    out
+}
+
+/// The path of a serial line's socket. `line` is `console` or `match`.
+pub fn line_path(runtime: &str, id: &str, line: &str) -> Vec<u8>
+    ensures { result ≡ specs.line_path runtime.now id.now line.now }
+{
+    let mut out = text(runtime);
+    out.extend_from_slice(b"/br-");
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(b"/");
+    out.extend_from_slice(line.as_bytes());
+    out
+}
+
+fn socket(runtime: &str, id: &str, line: &str, options: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.text "unix:" ++ specs.line_path runtime.now id.now line.now ++ options.now }
+{
+    let mut out = b"unix:".to_vec();
+    out.extend_from_slice(&line_path(runtime, id, line));
+    out.extend_from_slice(options);
+    out
+}
+
+/// QEMU and its arguments.
+pub fn command(runtime: &str, id: &str, kernel: &str, initrd: &str) -> Vec<Vec<u8>>
+    ensures exactly { result ≡ specs.command runtime.now id.now kernel.now initrd.now }
+    ensures options {
+        get_or kernel.now 0 0 ≡ 47 → get_or initrd.now 0 0 ≡ 47 → specs.options result ≡ specs.only_options
+    }
+{
+    vec![
+        text("/usr/bin/qemu-system-x86_64"),
+        text("-nodefaults"),
+        text("-no-user-config"),
+        text("-display"),
+        text("none"),
+        text("-accel"),
+        text("kvm"),
+        text("-cpu"),
+        text("host"),
+        text("-m"),
+        text("512M"),
+        text("-smp"),
+        text("1"),
+        text("-nic"),
+        text("none"),
+        text("-no-reboot"),
+        text("-sandbox"),
+        text("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"),
+        text("-kernel"),
+        text(kernel),
+        text("-initrd"),
+        text(initrd),
+        text("-append"),
+        text("console=ttyS0 quiet panic=-1"),
+        text("-serial"),
+        socket(runtime, id, "console", b",server=on,wait=off"),
+        text("-serial"),
+        socket(runtime, id, "match", b",server=on,wait=on"),
+    ]
+}
+
+fn set(name: &str, value: Value) -> Property
+    ensures { (result.name ≡ name.now) × (result.value ≡ value) }
+{
+    Property { name: text(name), value }
+}
+
+fn yes(name: &str) -> Property
+    ensures { (result.name ≡ name.now) × (result.value ≡ types.Flag true) }
+{
+    set(name, Value::Flag(true))
+}
+
+/// The unit's limits and sandbox, and the command that it runs.
+pub fn properties(runtime: &str, id: &str, kernel: &str, initrd: &str, seconds: u32) -> Vec<Property>
+    requires { (1 ≤ seconds) × (seconds ≤ 900) }
+    ensures exactly { result ≡ specs.properties runtime.now id.now kernel.now initrd.now seconds }
+    ensures limited { specs.Limited result }
+{
+    let mut folder = b"br-".to_vec();
+    folder.extend_from_slice(id.as_bytes());
+    vec![
+        set("Description", Value::Text(text("Battle Royale VM"))),
+        set("Type", Value::Text(text("exec"))),
+        set("CollectMode", Value::Text(text("inactive-or-failed"))),
+        set("RuntimeMaxUSec", Value::Long(seconds as u64 * 1_000_000)),
+        set("TimeoutStopUSec", Value::Long(5_000_000)),
+        set("MemoryMax", Value::Long(768 << 20)),
+        set("MemorySwapMax", Value::Long(0)),
+        set("TasksMax", Value::Long(32)),
+        set("LimitCORE", Value::Long(0)),
+        yes("NoNewPrivileges"),
+        set("CapabilityBoundingSet", Value::Long(0)),
+        set("RestrictNamespaces", Value::Long(0)),
+        set("RestrictAddressFamilies", Value::Filter(true, vec![text("AF_UNIX")])),
+        set("SystemCallArchitectures", Value::Texts(vec![text("native")])),
+        set("SystemCallFilter", Value::Filter(true, vec![text("@system-service")])),
+        set("SystemCallFilter", Value::Filter(false, vec![text("@privileged"), text("@resources")])),
+        yes("MemoryDenyWriteExecute"),
+        yes("LockPersonality"),
+        yes("RestrictRealtime"),
+        yes("RestrictSUIDSGID"),
+        yes("PrivateUsers"),
+        set("PrivatePIDs", Value::Text(text("yes"))),
+        yes("PrivateNetwork"),
+        yes("PrivateIPC"),
+        yes("PrivateDevices"),
+        yes("ProtectKernelTunables"),
+        yes("ProtectKernelModules"),
+        yes("ProtectKernelLogs"),
+        yes("ProtectControlGroups"),
+        yes("ProtectClock"),
+        yes("ProtectHostname"),
+        set("ProtectSystem", Value::Text(text("strict"))),
+        set("TemporaryFileSystem", Value::Empties(vec![
+            text("/boot"), text("/etc"), text("/home"), text("/media"), text("/mnt"), text("/opt"), text("/root"),
+            text("/run"), text("/srv"), text("/tmp"), text("/var"),
+        ])),
+        set("InaccessiblePaths", Value::Texts(vec![text("/sys")])),
+        set("BindReadOnlyPaths", Value::Binds(vec![text(kernel), text(initrd)])),
+        set("BindPaths", Value::Binds(vec![text("/dev/kvm")])),
+        set("RuntimeDirectory", Value::Texts(vec![folder])),
+        set("RuntimeDirectoryMode", Value::Word(0o700)),
+        set("UMask", Value::Word(0o077)),
+        set("ExecStartEx", Value::Run(command(runtime, id, kernel, initrd))),
+    ]
+}

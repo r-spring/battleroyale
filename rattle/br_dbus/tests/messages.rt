@@ -1,0 +1,91 @@
+#![dialect(Rust)]
+// Calls are compared with bytes that Python's `struct` packed from the D-Bus specification, and replies are read at
+// every length and with every byte spoiled, which must neither panic nor read past the end.
+
+use br_dbus::{Parsed, Reply, auth, auth_reply, get, hello, id_ok, is_gone, parse, path_ok, start, stop};
+
+const GET: &[u8] = b"l\x01\x00\x01\x12\x00\x00\x00\x07\x00\x00\x00\x97\x00\x00\x00\x01\x01o\x00\x19\x00\x00\x00/org/freedesktop/systemd1\x00\x00\x00\x00\x00\x00\x00\x02\x01s\x00 \x00\x00\x00org.freedesktop.systemd1.Manager\x00\x00\x00\x00\x00\x00\x00\x00\x03\x01s\x00\x07\x00\x00\x00GetUnit\x00\x06\x01s\x00\x18\x00\x00\x00org.freedesktop.systemd1\x00\x00\x00\x00\x00\x00\x00\x00\x08\x01g\x00\x01s\x00\x00\x0d\x00\x00\x00br-a1.service\x00";
+
+// An error that answers the call 7, as the bus sends it.
+fn gone() -> Vec<u8> {
+    let name = b"org.freedesktop.systemd1.NoSuchUnit";
+    let mut b = vec![108, 3, 1, 1, 0, 0, 0, 0, 9, 0, 0, 0, 60, 0, 0, 0];
+    b.extend_from_slice(&[5, 1, b'u', 0, 7, 0, 0, 0, 4, 1, b's', 0, 35, 0, 0, 0]);
+    b.extend_from_slice(name);
+    b.extend_from_slice(&[0, 0, 0, 0, 0, 8, 1, b'g', 0, 1, b's', 0]);
+    let n = (b.len() - 16) as u8;
+    b[12] = n;
+    while b.len() % 8 != 0 {
+        b.push(0);
+    }
+    b
+}
+
+fn main() -> u8 {
+    if auth(1000) != b"\0AUTH EXTERNAL 31303030\r\n".to_vec() || auth(0) != b"\0AUTH EXTERNAL 30\r\n".to_vec() {
+        return 1;
+    }
+    if auth(4294967295) != b"\0AUTH EXTERNAL 34323934393637323935\r\n".to_vec() {
+        return 2;
+    }
+    if auth_reply(b"OK 1234\r") != None || auth_reply(b"OK 1234\r\n") != Some(true) || auth_reply(b"REJECTED\r\n") != Some(false) {
+        return 3;
+    }
+    let hi = hello();
+    if hi.len() != 128 || hi[0] != 108 || hi[4] != 0 || hi[8] != 1 || hi[12] != 109 {
+        return 4;
+    }
+    let Some(asked) = get(7, "a1") else { return 5 };
+    if asked != GET.to_vec() {
+        return 6;
+    }
+    if stop(1, "").is_some() || stop(1, "a.b").is_some() || stop(1, "A").is_some() || get(1, "a/b").is_some() {
+        return 7;
+    }
+    if !id_ok("abcdefghijklmnopqrstuvwx") || id_ok("abcdefghijklmnopqrstuvwxy") {
+        return 8;
+    }
+    if !path_ok("/a b/é$x", 20) || path_ok("a", 20) || path_ok("", 20) || path_ok("/a,b", 20) || path_ok("/a\nb", 20) || path_ok("/abc", 3) {
+        return 9;
+    }
+    let run = "/run/user/1000";
+    if start(2, run, "a1", "/k", "/i", 60).is_none() || start(2, run, "a1", "/k", "/i", 0).is_some() {
+        return 10;
+    }
+    if start(2, run, "a1", "/k", "/i", 901).is_some() || start(2, run, "a1", "/k,x", "/i", 9).is_some() {
+        return 11;
+    }
+    let whole = gone();
+    match parse(&whole) {
+        Parsed::Message(size, reply) => {
+            if size != whole.len() || !is_gone(&reply, 7) || is_gone(&reply, 8) {
+                return 12;
+            }
+        }
+        _ => return 13,
+    }
+    let mut n = 0;
+    while n < whole.len() {
+        match parse(&whole[..n]) {
+            Parsed::More => {}
+            _ => return 14,
+        }
+        let mut spoiled = whole.clone();
+        let mut v: u16 = 0;
+        while v < 256 {
+            spoiled[n] = v as u8;
+            if let Parsed::Message(size, _) = parse(&spoiled) {
+                if size > spoiled.len() {
+                    return 15;
+                }
+            }
+            v += 1;
+        }
+        n += 1;
+    }
+    // Our own calls are messages too.
+    match parse(&asked) {
+        Parsed::Message(size, Reply::Other) => if size == asked.len() { 0 } else { 16 },
+        _ => 17,
+    }
+}
