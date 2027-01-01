@@ -1,0 +1,20 @@
+#![dialect(Rust)]
+use br_bus::frame::{Frame, Framer, MAX_FRAME};
+
+fn main() -> u8 {
+    let mut framer = Framer::new();
+    if !framer.push(b"ab\n\ncd") { return 1; }
+    match framer.next() { Some(line) => if line.as_slice() != b"ab" { return 2; }, None => return 3 }
+    match framer.next() { Some(line) => if line.len() != 0 { return 4; }, None => return 5 }
+    if framer.next().is_some() { return 6; }
+    if !framer.push(b"e\n") { return 7; }
+    match framer.next() { Some(line) => if line.as_slice() != b"cde" { return 8; }, None => return 9 }
+    // The largest frame that the bus allows passes, and one byte more doesn't.
+    let longest = vec![b'x'; MAX_FRAME - 1];
+    match Frame::new(longest) { Some(frame) => if !framer.push(frame.bytes()) { return 10; }, None => return 11 }
+    if framer.room() != 0 || framer.push(b"x") { return 12; }
+    match framer.next() { Some(line) => if line.len() != MAX_FRAME - 1 { return 13; }, None => return 14 }
+    if Frame::new(vec![b'x'; MAX_FRAME]).is_some() { return 15; }
+    if Frame::new(b"a\nb".to_vec()).is_some() { return 16; }
+    0
+}

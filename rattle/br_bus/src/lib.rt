@@ -1,0 +1,4 @@
+//! Entomatica's Add-on Bus v2 as the add-on sees it, with no IO.
+pub mod frame;
+pub mod message;
+pub mod stage;

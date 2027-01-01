@@ -1,0 +1,31 @@
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.br_bus.types use
+    Gone, Playing, Ready, Start, StartVm, Starting, StopVm, stage-Aggression, stage-Phase, stage-Setup
+from RattleGenerated.Prelude use None, Option, Some
+from native.List use drop, length
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The phases in which a VM may exist.
+abbrev pub has_vm : stage-Phase → Bool
+has_vm Starting = true
+has_vm Playing = true
+has_vm _ = false
+
+abbrev pub InRange : ℕ → Type 0
+InRange rounds = (1 ≤ rounds) × (rounds ≤ 5)
+
+abbrev pub SetUp : stage-Aggression → ℕ → Option stage-Setup → Type 0
+SetUp aggression rounds (Some it) = (it.aggression ≡ aggression) × (it.rounds ≡ rounds)
+SetUp aggression rounds None = ¬ InRange rounds
+
+-- "(too long to show)"
+abbrev pub too_long : List ℕ
+too_long = [ 40, 116, 111, 111, 32, 108, 111, 110, 103, 32, 116, 111, 32, 115, 104, 111, 119, 41 ]
+
+-- The last 100 lines, each of at most 240 bytes.
+abbrev pub said : List (List ℕ) → List ℕ → List (List ℕ)
+said log line = cond (leb 100 (length log)) (drop 1 log) log ++ [ cond (leb (length line) 240) line too_long ]

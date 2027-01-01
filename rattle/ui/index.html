@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battle Royale</title>
+<link rel="stylesheet" href="arena.css">
+</head>
+<body>
+<header>
+  <h1>Battle <span>Royale</span></h1>
+  <p id="clock" role="status">Connecting…</p>
+  <form id="setup">
+    <label for="aggression">Aggression</label>
+    <select id="aggression">
+      <option value="tactical">Tactical</option>
+      <option value="cutthroat" selected>Cutthroat</option>
+      <option value="unhinged">Unhinged</option>
+    </select>
+    <label for="rounds">Rounds</label>
+    <select id="rounds">
+      <option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option>
+    </select>
+    <button id="start" disabled>Start match</button>
+    <button id="stop" type="button" hidden>Stop match</button>
+  </form>
+</header>
+<main>
+  <div id="notice" role="alert" hidden><strong id="notice-title"></strong> <span id="notice-why"></span></div>
+  <p id="intro">Four house bots solve integer puzzles and sabotage each other. They play inside a virtual machine that is thrown away afterwards, and no model is called.</p>
+  <section id="board" aria-label="Entries" hidden></section>
+  <div id="results" hidden>
+    <section aria-labelledby="plays">
+      <h2 id="plays">Play-by-play</h2>
+      <ol id="log" role="log" aria-labelledby="plays" tabindex="0"></ol>
+    </section>
+    <section aria-labelledby="places">
+      <h2 id="places">Standings</h2>
+      <table>
+        <thead><tr><th scope="col">#</th><th scope="col">Fighter</th><th scope="col">Round</th><th scope="col">Total</th></tr></thead>
+        <tbody id="standings"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+<script src="arena.js"></script>
+</body>
+</html>

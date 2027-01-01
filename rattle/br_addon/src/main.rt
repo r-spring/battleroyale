@@ -1,0 +1,183 @@
+//! Battle Royale's process. Entomatica starts it, talks to it over the add-on bus, and stops it.
+#![dialect(Rust)]
+use std::io::{ErrorKind, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::signal::{Signal, Signals};
+use std::thread;
+
+use br_bus::frame::{Frame, Framer};
+use br_bus::message::{self, Incoming};
+use br_bus::stage::{step, Act, Aggression, Event, Phase, Setup, Show};
+
+const ID: &str = "spring.battle-royale";
+/// The same as in manifest.json.
+const VERSION: &str = "0.2.0";
+
+struct Arena {
+    bus: UnixStream,
+    show: Show,
+    /// What the user last asked for.
+    asked: Setup,
+    // shortcut: one flag for all windows, so closing one of two open panels stops the other's updates until it gets
+    // focus. Count the panels if people watch in two windows.
+    open: bool,
+    /// The user allows the pill.
+    slots: bool,
+    pill: Phase,
+}
+
+impl Arena {
+    fn send(&mut self, frame: Option<Frame>) {
+        // If the bus is gone, the next read says so.
+        match frame {
+            Some(it) => if self.bus.write_all(it.bytes()).is_err() { eprintln!("The bus took no message."); },
+            None => eprintln!("A message was too large for the bus."),
+        }
+    }
+
+    fn display(&mut self) {
+        if self.open {
+            let frame = message::panel(&self.show);
+            self.send(frame);
+        }
+        if self.slots && self.pill != self.show.phase {
+            self.pill = self.show.phase;
+            self.send(message::pill(self.show.phase));
+        }
+    }
+
+    /// The only way to change the phase, and the only caller of `start_vm` and `stop_vm`.
+    fn turn(&mut self, event: Event) {
+        let (phase, act) = step(self.show.phase, event);
+        if act == Act::StartVm {
+            self.show = Show::new(self.asked);
+        }
+        self.show.phase = phase;
+        self.display();
+        match act {
+            Act::StartVm => self.start_vm(),
+            Act::StopVm => self.stop_vm(),
+            Act::Nothing => {}
+        }
+    }
+
+    // The VM goes here. Until then each match is refused, since a fighter's work never runs on this computer itself.
+    fn start_vm(&mut self) {
+        self.show.why = String::from("This build has no virtual machine yet.");
+        self.turn(Event::Gone);
+    }
+
+    fn stop_vm(&mut self) {}
+
+    /// Handles one line. `Some` is the status to exit with.
+    fn hear(&mut self, line: &[u8]) -> Option<i32> {
+        match message::read(line) {
+            Incoming::Welcome { slots } => self.slots = slots,
+            Incoming::Refused(code) => {
+                eprintln!("Entomatica's add-on bus refused us: {code}");
+                self.turn(Event::Stop);
+                return Some(1);
+            }
+            Incoming::NotShown(code) => eprintln!("Entomatica didn't show an update: {code}"),
+            Incoming::Grants { slots } => {
+                self.slots = slots;
+                self.display();
+            }
+            Incoming::Health(id) => self.send(message::healthy(id)),
+            Incoming::Shutdown(id) => {
+                self.turn(Event::Stop);
+                if let Some(id) = id {
+                    self.send(message::done(id));
+                }
+                return Some(0);
+            }
+            Incoming::Opened => {
+                self.open = true;
+                self.display();
+            }
+            Incoming::Closed => self.open = false,
+            Incoming::Start(setup) => {
+                self.asked = setup;
+                self.turn(Event::Start);
+            }
+            Incoming::Stop => self.turn(Event::Stop),
+            Incoming::Unknown(id) => self.send(message::unknown(id)),
+            Incoming::Nothing => {}
+        }
+        None
+    }
+}
+
+fn connect() -> Result<(UnixStream, String), String> {
+    let path = match std::env::var("ENTOMATICA_ADDON_BUS") {
+        Ok(path) => path,
+        Err(_) => return Err(format!("Entomatica starts this program. Run: entomatica addons start {ID}")),
+    };
+    let bytes = match std::fs::read(path.as_str()) {
+        Ok(bytes) => bytes,
+        Err(e) => return Err(format!("Can't read {path}: {e}")),
+    };
+    let Some((endpoint, token)) = message::bus_file(&bytes) else {
+        return Err(format!("{path} isn't a version 2 bus file."));
+    };
+    match UnixStream::connect(endpoint.as_str()) {
+        Ok(bus) => Ok((bus, token)),
+        Err(e) => Err(format!("Can't connect to {endpoint}: {e}")),
+    }
+}
+
+/// Makes SIGTERM end the bus's stream, so that we leave by `Event::Stop` and no VM outlives us.
+fn close_on_signal(bus: &UnixStream, signals: Signals) -> Result<(), String> {
+    let twin = match bus.try_clone() { Ok(it) => it, Err(e) => return Err(format!("Can't watch the bus: {e}")) };
+    thread::spawn_detached(move || {
+        let _ = signals.wait();
+        let _ = twin.shutdown(Shutdown::Both);
+    });
+    Ok(())
+}
+
+fn run() -> Result<i32, String> {
+    let signals = match Signals::new(&[Signal::Terminate, Signal::Interrupt]) {
+        Ok(it) => it,
+        Err(e) => return Err(format!("Can't watch for SIGTERM: {e}")),
+    };
+    let (bus, token) = connect()?;
+    close_on_signal(&bus, signals)?;
+    let Some(asked) = Setup::new(Aggression::Cutthroat, 1) else { return Err(String::from("No setup.")) };
+    let mut arena = Arena { bus, show: Show::new(asked), asked, open: false, slots: false, pill: Phase::Idle };
+    arena.send(message::hello(&token, ID, VERSION, &std::process::id().to_string()));
+    let mut framer = Framer::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        while let Some(line) = framer.next() {
+            if let Some(status) = arena.hear(&line) {
+                return Ok(status);
+            }
+        }
+        let room = framer.room().min(chunk.len());
+        let got = if room == 0 { Ok(0) } else { arena.bus.read(&mut chunk[..room]) };
+        match got {
+            Ok(0) => {
+                arena.turn(Event::Stop);
+                return Err(String::from(if room == 0 { "The bus sent too long a line." } else { "The bus is gone." }));
+            }
+            Ok(n) => { framer.push(&chunk[..n]); }
+            Err(e) => if e.kind() != ErrorKind::Interrupted {
+                arena.turn(Event::Stop);
+                return Err(format!("Can't read from the bus: {e}"));
+            },
+        }
+    }
+}
+
+fn main() {
+    let status = match run() {
+        Ok(status) => status,
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
+    };
+    std::process::exit(status);
+}

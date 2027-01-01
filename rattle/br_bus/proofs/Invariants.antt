@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use Some, ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.br_bus.crate.given use frame-impl-Frame-new-given, frame-impl-Framer-next-given
+from native.List use get_elem?, length
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub frame-impl-Frame-new {𝓁} : frame-impl-Frame-new-given {𝓁, _}
+frame-impl-Frame-new = record {
+  loop-at = λ now. (now.at ≤ length now.body) × ((j : ℕ) → j < now.at → get_elem? now.body j ≢ Some 10);
+  loop-at-measure = λ now. length now.body - now.at;
+}
+
+abbrev pub frame-impl-Framer-next {𝓁} : frame-impl-Framer-next-given {𝓁, _}
+frame-impl-Framer-next = record {
+  loop-at = λ now. (now.at ≤ length now.fields_of-self.held)
+      × ((j : ℕ) → j < now.at → get_elem? now.fields_of-self.held j ≢ Some 10);
+  loop-at-measure = λ now. length now.fields_of-self.held - now.at;
+}

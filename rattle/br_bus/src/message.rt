@@ -1,0 +1,277 @@
+//! The bus's messages, as JSON. Only these leave us, and anything else that comes is refused or ignored.
+use br_json::{find, parse, write, Value};
+
+use crate::frame::Frame;
+use crate::stage::{Aggression, Fighter, Phase, Setup, Show};
+
+pub const PANEL: &str = "arena";
+pub const PILL: &str = "match";
+/// The bus refuses a larger message for the panel.
+pub const MAX_PANEL_MESSAGE: usize = 200 * 1024;
+
+#[derive(Drop)]
+pub enum Incoming {
+    /// The bus took our `hello`. `slots` says whether the user allows the pill.
+    Welcome { slots: bool },
+    /// The bus refused our `hello`.
+    Refused(String),
+    /// The bus refused to update the panel or the pill.
+    NotShown(String),
+    Grants { slots: bool },
+    Health(Value),
+    /// Entomatica stops us, or took back its permission.
+    Shutdown(Option<Value>),
+    Opened,
+    Closed,
+    Start(Setup),
+    Stop,
+    /// A request that we don't know, by its id.
+    Unknown(Value),
+    Nothing,
+}
+
+fn text(s: &str) -> Value {
+    Value::Str(String::from(s))
+}
+
+fn number(n: u32) -> Value {
+    br_json::num_from_i64(n as i64)
+}
+
+fn field(name: &str, value: Value) -> (String, Value) {
+    (String::from(name), value)
+}
+
+fn member<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    match find(v, name) { Ok(found) => found, Err(_) => None }
+}
+
+fn string<'a>(v: &'a Value, name: &str) -> &'a str {
+    match member(v, name) { Some(Value::Str(s)) => s.as_str(), _ => "" }
+}
+
+/// A request's id, which is a string or a number.
+fn id_of(message: &Value) -> Option<Value> {
+    match member(message, "id") {
+        Some(Value::Str(s)) => Some(Value::Str(s.clone())),
+        Some(Value::Num { text, f }) => Some(Value::Num { text: text.clone(), f: *f }),
+        _ => None,
+    }
+}
+
+fn frame(fields: Vec<(String, Value)>) -> Option<Frame> {
+    Frame::new(write(&Value::Obj(fields)))
+}
+
+fn request(id: &str, method: &str, params: Vec<(String, Value)>) -> Option<Frame> {
+    frame(vec![field("id", text(id)), field("method", text(method)), field("params", Value::Obj(params))])
+}
+
+/// Where the bus is, from `bus.json`: its socket and its token.
+pub fn bus_file(bytes: &[u8]) -> Option<(String, String)> {
+    let info = match parse(bytes) { Ok(v) => v, Err(_) => return None };
+    let (endpoint, token) = (string(&info, "endpoint"), string(&info, "token"));
+    match member(&info, "v") {
+        Some(Value::Num { text, f: _ }) if text.as_str() == "2" && !endpoint.is_empty() && !token.is_empty() => {
+            Some((String::from(endpoint), String::from(token)))
+        }
+        _ => None,
+    }
+}
+
+pub fn hello(token: &str, addon: &str, version: &str, nonce: &str) -> Option<Frame> {
+    request("hello", "hello", vec![
+        field("protocol", number(2)),
+        field("token", text(token)),
+        field("addon_id", text(addon)),
+        field("version", text(version)),
+        field("mode", text("bundle")),
+        field("nonce", text(nonce)),
+    ])
+}
+
+/// The answer to `health`.
+pub fn healthy(id: Value) -> Option<Frame> {
+    frame(vec![field("id", id), field("result", Value::Obj(vec![
+        field("state", text("active")),
+        field("lag", number(0)),
+        field("accepted", number(0)),
+        field("dropped", number(0)),
+        field("last_error", Value::Null),
+    ]))])
+}
+
+/// The answer to `shutdown`.
+pub fn done(id: Value) -> Option<Frame> {
+    frame(vec![field("id", id), field("result", Value::Obj(Vec::new()))])
+}
+
+pub fn unknown(id: Value) -> Option<Frame> {
+    frame(vec![field("id", id), field("error", Value::Obj(vec![
+        field("code", text("unknown_method")),
+        field("retryable", Value::Bool(false)),
+    ]))])
+}
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Idle => "idle",
+        Phase::Starting => "starting",
+        Phase::Playing => "playing",
+        Phase::Over => "over",
+        Phase::Failed => "failed",
+    }
+}
+
+fn aggression_name(aggression: Aggression) -> &'static str {
+    match aggression {
+        Aggression::Tactical => "tactical",
+        Aggression::Cutthroat => "cutthroat",
+        Aggression::Unhinged => "unhinged",
+    }
+}
+
+fn fighter(it: &Fighter) -> Value {
+    Value::Obj(vec![
+        field("name", text(it.name.as_str())),
+        field("style", text(it.style.as_str())),
+        field("doing", text(it.doing.as_str())),
+        field("score", number(it.score)),
+        field("passed", number(it.passed)),
+        field("total", number(it.total)),
+        field("out", Value::Bool(it.out)),
+    ])
+}
+
+/// The whole show, for the panel. `None` if it is too large, which the log's bounds rule out unless a name is huge.
+pub fn panel(show: &Show) -> Option<Frame> {
+    let mut fighters = Vec::new();
+    for it in &show.fighters {
+        fighters.push(fighter(it));
+    }
+    let mut log = Vec::new();
+    for line in show.log.lines() {
+        log.push(text(line.as_str()));
+    }
+    let message = Value::Obj(vec![
+        field("v", number(1)),
+        field("type", text("state")),
+        field("phase", text(phase_name(show.phase))),
+        field("why", text(show.why.as_str())),
+        field("aggression", text(aggression_name(show.setup.aggression))),
+        field("rounds", number(show.setup.rounds())),
+        field("round", number(show.round)),
+        field("turn", number(show.turn)),
+        field("turns", number(show.turns)),
+        field("cases", number(show.cases)),
+        field("fighters", Value::Arr(fighters)),
+        field("log", Value::Arr(log)),
+    ]);
+    if write(&message).len() > MAX_PANEL_MESSAGE {
+        return None;
+    }
+    request("panel", "ui.panel.post", vec![field("panel_id", text(PANEL)), field("message", message)])
+}
+
+/// A pill in Entomatica's bar while a match runs, so that it is never out of sight. It is cleared at other times.
+pub fn pill(phase: Phase) -> Option<Frame> {
+    let label = match phase {
+        Phase::Starting => "Battle Royale: starting",
+        Phase::Playing => "Battle Royale: playing",
+        _ => "",
+    };
+    let descriptor = if label.is_empty() {
+        Value::Null
+    } else {
+        Value::Obj(vec![
+            field("kind", text("pill")),
+            field("text", text(label)),
+            field("tone", text("neutral")),
+            field("tooltip", text("House bots are playing in a virtual machine. Open the arena.")),
+            field("action", Value::Obj(vec![field("type", text("open_panel")), field("panel_id", text(PANEL))])),
+        ])
+    };
+    request("pill", "ui.slot.update", vec![field("slot_id", text(PILL)), field("descriptor", descriptor)])
+}
+
+fn setup(payload: &Value) -> Option<Setup> {
+    let aggression = match string(payload, "aggression") {
+        "tactical" => Aggression::Tactical,
+        "cutthroat" => Aggression::Cutthroat,
+        "unhinged" => Aggression::Unhinged,
+        _ => return None,
+    };
+    match member(payload, "rounds") {
+        Some(Value::Num { text, f: _ }) => match text.parse::<u32>() {
+            Ok(rounds) => Setup::new(aggression, rounds),
+            Err(_) => None,
+        },
+        _ => None,
+    }
+}
+
+fn has_grant(from: &Value, name: &str) -> bool {
+    if let Some(Value::Arr(grants)) = member(from, "effective_grants") {
+        for grant in grants {
+            if let Value::Str(s) = grant {
+                if s.as_str() == name {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn reply(message: &Value, id: &str) -> Incoming {
+    if let Some(error) = member(message, "error") {
+        let code = String::from(string(error, "code"));
+        // The bus gives no id if it couldn't read our frame.
+        return if id == "panel" || id == "pill" { Incoming::NotShown(code) } else { Incoming::Refused(code) };
+    }
+    match member(message, "result") {
+        Some(result) if id == "hello" => Incoming::Welcome { slots: has_grant(result, "ui.slots") },
+        _ => Incoming::Nothing,
+    }
+}
+
+fn clicked(params: &Value) -> Incoming {
+    if string(params, "source") != "panel" || string(params, "panel_id") != PANEL {
+        return Incoming::Nothing;
+    }
+    match string(params, "event") {
+        // A page says `ready` once it listens, which may be after `panel_opened`.
+        "panel_opened" | "ready" => Incoming::Opened,
+        "panel_closed" => Incoming::Closed,
+        "stop" => Incoming::Stop,
+        "start" => match member(params, "payload") {
+            Some(payload) => match setup(payload) { Some(it) => Incoming::Start(it), None => Incoming::Nothing },
+            None => Incoming::Nothing,
+        },
+        _ => Incoming::Nothing,
+    }
+}
+
+/// Reads one line from the bus.
+pub fn read(line: &[u8]) -> Incoming {
+    let message = match parse(line) { Ok(v) => v, Err(_) => return Incoming::Nothing };
+    let method = string(&message, "method");
+    if method.is_empty() {
+        return reply(&message, string(&message, "id"));
+    }
+    let id = id_of(&message);
+    let params = match member(&message, "params") { Some(it) => it, None => &message };
+    match (method, id) {
+        ("shutdown", id) => Incoming::Shutdown(id),
+        ("health", Some(id)) => Incoming::Health(id),
+        // The other reasons are `stop`, `disabled` and `revoked`, and SIGTERM follows at once, with no `shutdown`.
+        ("grants.changed", None) => if string(params, "reason") == "updated" {
+            Incoming::Grants { slots: has_grant(params, "ui.slots") }
+        } else {
+            Incoming::Shutdown(None)
+        },
+        ("ui.event", None) => clicked(params),
+        (_, Some(id)) => Incoming::Unknown(id),
+        _ => Incoming::Nothing,
+    }
+}

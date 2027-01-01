@@ -1,0 +1,160 @@
+//! What the panel shows, and when a VM may run.
+ghost { from Rattle.br_bus.types use Playing, Ready, Start, StartVm, Starting, StopVm };
+
+/// `Starting` and `Playing` are the only phases in which a VM may exist.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Phase { Idle, Starting, Playing, Over, Failed }
+
+/// `Ready`, `Finished` and `Gone` are about the VM of the current match, and not an older one's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// The user clicked Start.
+    Start,
+    /// The user clicked Stop, or Entomatica is closing us.
+    Stop,
+    /// The guest's first line came.
+    Ready,
+    /// The guest sent the final result.
+    Finished,
+    /// The VM couldn't start, or it ended.
+    Gone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Act { Nothing, StartVm, StopVm }
+
+#[total]
+pub fn step(phase: Phase, event: Event) -> (Phase, Act)
+    ensures only_a_click_starts { result.1 ≡ StartVm → (event ≡ Start) × (specs.has_vm phase ≡ false) }
+    ensures no_play_without_a_vm {
+        result.0 ≡ Playing → (phase ≡ Playing) ⊎ ((phase ≡ Starting) × (event ≡ Ready))
+    }
+    ensures never_left_running { specs.has_vm phase ≡ true → specs.has_vm result.0 ≡ false → result.1 ≡ StopVm }
+    ensures never_unasked { specs.has_vm phase ≡ false → specs.has_vm result.0 ≡ true → result.1 ≡ StartVm }
+{
+    match (phase, event) {
+        (Phase::Idle | Phase::Over | Phase::Failed, Event::Start) => (Phase::Starting, Act::StartVm),
+        (Phase::Starting, Event::Ready) => (Phase::Playing, Act::Nothing),
+        (Phase::Playing, Event::Finished) => (Phase::Over, Act::StopVm),
+        (Phase::Starting | Phase::Playing, Event::Stop) => (Phase::Idle, Act::StopVm),
+        (Phase::Starting | Phase::Playing, Event::Gone) => (Phase::Failed, Act::StopVm),
+        _ => (phase, Act::Nothing),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Aggression { Tactical, Cutthroat, Unhinged }
+
+pub const MAX_ROUNDS: u32 = 5;
+
+#[derive(Clone, Copy)]
+pub struct Setup {
+    pub aggression: Aggression,
+    rounds: u32,
+    ghost in_range: { (1 ≤ rounds) × (rounds ≤ 5) },
+}
+
+impl Setup {
+    #[total]
+    pub fn new(aggression: Aggression, rounds: u32) -> Option<Setup>
+        ensures { specs.SetUp aggression rounds result }
+    {
+        if rounds < 1 || rounds > MAX_ROUNDS {
+            return None;
+        }
+        Some(Setup { aggression, rounds })
+    }
+
+    #[total]
+    pub fn rounds(&self) -> u32
+        ensures value { result ≡ self.now.rounds }
+        ensures in_range { (1 ≤ result) × (result ≤ 5) }
+    {
+        self.rounds
+    }
+}
+
+#[derive(Drop)]
+pub struct Fighter {
+    pub name: String,
+    pub style: String,
+    /// Their last action, in words.
+    pub doing: String,
+    /// This round's points, of 100.
+    pub score: u32,
+    /// The cases that their entry passes now.
+    pub passed: u32,
+    /// Points of the rounds before this one.
+    pub total: u32,
+    pub out: bool,
+}
+
+pub const MAX_LOG: usize = 100;
+pub const MAX_LINE: usize = 240;
+
+/// The play-by-play. Its bounds make it always fit in the panel's 200 KiB.
+#[derive(Drop)]
+pub struct Log {
+    lines: Vec<String>,
+    ghost bounded: { length lines ≤ 100 },
+}
+
+impl Log {
+    #[total]
+    pub fn new() -> Log
+        ensures { result.lines ≡ [] }
+    {
+        Log { lines: Vec::new() }
+    }
+
+    #[total]
+    pub fn lines(&self) -> &[String]
+        ensures same { result.now ≡ self.now.lines }
+        ensures bounded { length result.now ≤ 100 }
+    {
+        self.lines.as_slice()
+    }
+
+    /// Adds a line, and forgets the oldest if there are too many.
+    #[total]
+    pub fn say(&mut self, line: String)
+        ensures { self.new.lines ≡ specs.said self.old.lines line }
+    {
+        if self.lines.len() >= MAX_LOG {
+            self.lines.remove(0);
+        }
+        self.lines.push(if line.len() > MAX_LINE { String::from("(too long to show)") } else { line });
+    }
+}
+
+/// All that the panel shows. It is sent whole, so a panel that opens late misses nothing.
+#[derive(Drop)]
+pub struct Show {
+    pub phase: Phase,
+    /// Why it failed, in the user's words.
+    pub why: String,
+    pub setup: Setup,
+    pub round: u32,
+    pub turn: u32,
+    pub turns: u32,
+    pub cases: u32,
+    pub fighters: Vec<Fighter>,
+    pub log: Log,
+}
+
+impl Show {
+    #[total]
+    pub fn new(setup: Setup) -> Show {
+        Show {
+            phase: Phase::Idle,
+            why: String::new(),
+            setup,
+            round: 0,
+            turn: 0,
+            turns: 0,
+            cases: 0,
+            fighters: Vec::new(),
+            log: Log::new(),
+        }
+    }
+}

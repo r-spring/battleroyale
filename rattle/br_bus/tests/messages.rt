@@ -1,0 +1,111 @@
+#![dialect(Rust)]
+use br_bus::message::{self, Incoming};
+use br_bus::stage::{step, Act, Aggression, Event, Fighter, Phase, Setup, Show};
+use br_json::{as_str, get, parse, Value};
+
+fn is(frame: Option<br_bus::frame::Frame>, want: &str) -> bool {
+    match frame { Some(it) => it.bytes() == want.as_bytes(), None => false }
+}
+
+fn click(event: &str, payload: &str) -> Incoming {
+    let line = format!(
+        "{{\"method\":\"ui.event\",\"params\":{{\"source\":\"panel\",\"panel_id\":\"arena\",\"event\":\"{event}\",\"payload\":{payload}}}}}"
+    );
+    message::read(line.as_bytes())
+}
+
+fn refused(payload: &str) -> bool {
+    match click("start", payload) { Incoming::Nothing => true, _ => false }
+}
+
+fn arena() -> Show {
+    let setup = match Setup::new(Aggression::Cutthroat, 3) { Some(it) => it, None => panic!("setup") };
+    let mut show = Show::new(setup);
+    let mut n = 0;
+    while n < 4 {
+        show.fighters.push(Fighter {
+            name: String::from("Bug Duchess"), style: String::from("Chaos"), doing: String::from("jams Sir Plus"),
+            score: 71, passed: 4, total: 140, out: false,
+        });
+        n += 1;
+    }
+    show
+}
+
+fn main() -> u8 {
+    if !is(message::hello("t", "spring.battle-royale", "0.2.0", "7"),
+        "{\"id\":\"hello\",\"method\":\"hello\",\"params\":{\"protocol\":2,\"token\":\"t\",\"addon_id\":\"spring.battle-royale\",\"version\":\"0.2.0\",\"mode\":\"bundle\",\"nonce\":\"7\"}}\n") { return 1; }
+    match message::bus_file(b"{\"v\":2,\"endpoint\":\"/a b\",\"pid\":3,\"token\":\"ff\"}") {
+        Some((endpoint, token)) => if endpoint.as_str() != "/a b" || token.as_str() != "ff" { return 2; },
+        None => return 3,
+    }
+    if message::bus_file(b"{\"v\":1,\"endpoint\":\"/a\",\"token\":\"ff\"}").is_some() { return 4; }
+    match message::read(b"{\"id\":\"hello\",\"result\":{\"effective_grants\":[\"ui.panel\",\"ui.slots\"]}}") {
+        Incoming::Welcome { slots } => if !slots { return 5; },
+        _ => return 6,
+    }
+    match message::read(b"{\"id\":\"hello\",\"error\":{\"code\":\"revoked\"}}") {
+        Incoming::Refused(code) => if code.as_str() != "revoked" { return 7; },
+        _ => return 8,
+    }
+    match message::read(b"{\"id\":\"h\\n1\",\"method\":\"health\"}") {
+        Incoming::Health(id) => if !is(message::healthy(id),
+            "{\"id\":\"h\\n1\",\"result\":{\"state\":\"active\",\"lag\":0,\"accepted\":0,\"dropped\":0,\"last_error\":null}}\n") { return 9; },
+        _ => return 10,
+    }
+    match message::read(b"{\"id\":4,\"method\":\"shutdown\",\"params\":{\"reason\":\"stop\"}}") {
+        Incoming::Shutdown(Some(id)) => if !is(message::done(id), "{\"id\":4,\"result\":{}}\n") { return 11; },
+        _ => return 12,
+    }
+    match message::read(b"{\"method\":\"shutdown\"}") { Incoming::Shutdown(None) => {} _ => return 13 }
+    match message::read(b"{\"id\":\"q\",\"method\":\"request.advise\",\"params\":{}}") {
+        Incoming::Unknown(id) => if !is(message::unknown(id),
+            "{\"id\":\"q\",\"error\":{\"code\":\"unknown_method\",\"retryable\":false}}\n") { return 14; },
+        _ => return 15,
+    }
+    match message::read(b"{\"method\":\"grants.changed\",\"params\":{\"effective_grants\":[\"ui.panel\"],\"reason\":\"updated\"}}") {
+        Incoming::Grants { slots } => if slots { return 16; },
+        _ => return 17,
+    }
+    match message::read(b"{\"method\":\"grants.changed\",\"params\":{\"effective_grants\":[\"ui.panel\"],\"reason\":\"stop\"}}") {
+        Incoming::Shutdown(None) => {}
+        _ => return 39,
+    }
+    match click("ready", "{}") { Incoming::Opened => {} _ => return 18 }
+    match click("panel_closed", "{}") { Incoming::Closed => {} _ => return 19 }
+    match click("start", "{\"aggression\":\"unhinged\",\"rounds\":5}") {
+        Incoming::Start(it) => if it.aggression != Aggression::Unhinged || it.rounds() != 5 { return 20; },
+        _ => return 21,
+    }
+    if !refused("{\"aggression\":\"unhinged\",\"rounds\":6}") || !refused("{\"aggression\":\"unhinged\",\"rounds\":0}")
+        || !refused("{\"aggression\":\"unhinged\",\"rounds\":1.5}") || !refused("{\"aggression\":\"kind\",\"rounds\":1}")
+        || !refused("{}") { return 22; }
+    // Junk from the bus is ignored, and never a click.
+    match message::read(b"\xff{\"method\":\"ui.event\"") { Incoming::Nothing => {} _ => return 23 }
+    match message::read(b"[]") { Incoming::Nothing => {} _ => return 24 }
+
+    let (phase, act) = step(Phase::Idle, Event::Start);
+    if phase != Phase::Starting || act != Act::StartVm { return 25; }
+    let (phase, act) = step(Phase::Starting, Event::Gone);
+    if phase != Phase::Failed || act != Act::StopVm { return 26; }
+    let (phase, act) = step(Phase::Over, Event::Gone);
+    if phase != Phase::Over || act != Act::Nothing { return 27; }
+
+    // The fullest log still fits, even if each byte needs six in JSON.
+    let mut show = arena();
+    let mut n = 0;
+    while n < 150 {
+        show.log.say("\u{1}".repeat(240));
+        n += 1;
+    }
+    show.log.say("x".repeat(241));
+    if show.log.lines().len() != 100 || show.log.lines()[99].as_str() != "(too long to show)" { return 28; }
+    let sent = match message::panel(&show) { Some(it) => it, None => return 29 };
+    let all = match parse(sent.bytes()) { Ok(v) => v, Err(_) => return 30 };
+    let message = match get(&all, "params") { Ok(p) => match get(p, "message") { Ok(m) => m, Err(_) => return 31 }, Err(_) => return 32 };
+    match get(message, "fighters") { Ok(Value::Arr(them)) => if them.len() != 4 { return 33; }, _ => return 34 }
+    match get(message, "phase") { Ok(v) => match as_str(v) { Ok(s) => if s != "idle" { return 35; }, Err(_) => return 36 }, Err(_) => return 37 }
+    if !is(message::pill(Phase::Over),
+        "{\"id\":\"pill\",\"method\":\"ui.slot.update\",\"params\":{\"slot_id\":\"match\",\"descriptor\":null}}\n") { return 38; }
+    0
+}

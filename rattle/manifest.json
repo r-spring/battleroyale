@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "id": "spring.battle-royale",
+  "name": "Battle Royale",
+  "version": "0.2.0",
+  "description": "Four house bots fight over integer puzzles inside a disposable virtual machine. No model is called. Linux x86-64 only.",
+  "publisher": { "name": "Spring", "ed25519": null },
+  "mode": "bundle",
+  "entry": { "linux-x64": "bin/linux-x64/br_addon" },
+  "requires": ["ui.panel"],
+  "optional": ["ui.slots"],
+  "ui": {
+    "panels": [
+      { "id": "arena", "title": "Battle Royale", "entry": "ui/index.html", "placements": ["tab", "floating", "sidebar"], "default_placement": "tab" }
+    ],
+    "slots": [{ "id": "match", "mount": "bar.pill" }]
+  },
+  "storage": { "requested": false }
+}

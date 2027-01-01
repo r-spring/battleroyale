@@ -1,0 +1,106 @@
+//! One JSON value to a line, at most 256 KiB with its newline.
+use std::marker::Model;
+use std::mem;
+
+pub const MAX_FRAME: usize = 262_144;
+
+/// A line that the bus accepts.
+#[derive(Drop)]
+pub struct Frame {
+    bytes: Vec<u8>,
+    ghost is_frame: { specs.IsFrame bytes },
+}
+
+impl Model for Frame {
+    ghost Value = { List ℕ };
+    ghost Frame = { λ bytes. bytes };
+}
+
+impl Frame {
+    /// Ends `body` with its newline. `None` if it is too long, or already has a newline.
+    #[total]
+    pub fn new(body: Vec<u8>) -> Option<Frame>
+        ensures { specs.Framed body result }
+    {
+        if body.len() >= MAX_FRAME {
+            return None;
+        }
+        let mut at = 0;
+        while at < body.len() {
+            if body[at] == 10 {
+                return None;
+            }
+            at += 1;
+        }
+        let mut bytes = body;
+        bytes.push(10);
+        prove! { specs.IsFrame bytes };
+        Some(Frame { bytes })
+    }
+
+    #[total]
+    pub fn bytes(&self) -> &[u8]
+        ensures same { result.now ≡ self.now }
+        ensures framed { specs.IsFrame result.now }
+    {
+        self.bytes.as_slice()
+    }
+}
+
+/// Cuts what the socket gives into lines.
+#[derive(Drop)]
+pub struct Framer {
+    held: Vec<u8>,
+    ghost bounded: { length held ≤ 262144 },
+}
+
+impl Model for Framer {
+    ghost Value = { List ℕ };
+    ghost Framer = { λ held. held };
+}
+
+impl Framer {
+    #[total]
+    pub fn new() -> Framer
+        ensures { result ≡ [] }
+    {
+        Framer { held: Vec::new() }
+    }
+
+    /// How much `push` still takes. If this is 0 once `next` gives `None`, the line is too long for the bus.
+    #[total]
+    pub fn room(&self) -> usize
+        ensures { result ≡ 262144 - length self.now }
+    {
+        MAX_FRAME - self.held.len()
+    }
+
+    /// Takes all of `bytes`, or none if there is no room.
+    #[total]
+    pub fn push(&mut self, bytes: &[u8]) -> bool
+        ensures { specs.Pushed self.old bytes.now self.new result }
+    {
+        if bytes.len() > self.room() {
+            return false;
+        }
+        self.held.extend_from_slice(bytes);
+        true
+    }
+
+    /// The first whole line, without its newline.
+    #[total]
+    pub fn next(&mut self) -> Option<Vec<u8>>
+        ensures { specs.Cut self.old result self.new }
+    {
+        let mut at = 0;
+        while at < self.held.len() {
+            if self.held[at] == 10 {
+                let rest = self.held.split_off(at + 1);
+                self.held.pop();
+                return Some(mem::replace(&mut self.held, rest));
+            }
+            at += 1;
+        }
+        None
+    }
+}

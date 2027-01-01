@@ -1,0 +1,73 @@
+from RattleGenerated.Prelude use Some, ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.br_bus.crate.needs use frame-impl-Frame-new-prove-goal, frame-impl-Framer-next-returns-goal,
+    frame-impl-Framer-next-returns-then-deref-eq10-goal
+from Rattle.br_bus.specs use Cut, IsFrame, OneLine
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take
+from native.List use drop, get_elem?, get_elem?-eq-none, length, length-append, length-take, take, take-take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A loop that has passed the end has seen the whole line.
+pub all_seen : (xs : List ℕ) (at : ℕ)
+    → length xs ≤ at
+    → ((j : ℕ) → j < at → get_elem? xs j ≢ Some 10)
+    → OneLine xs
+all_seen xs at past seen j here = grind only (get_elem?-eq-none xs {n = j}, seen j, here, past)
+
+pub framed : (body : List ℕ) → length body < 262144 → OneLine body → IsFrame (body ++ [ 10 ])
+framed body short line = (omega (short, length-append body [ 10 ]), (body, refl, line))
+
+-- The line, the newline at `at`, and the rest.
+joined : (xs : List ℕ) (at : ℕ) → get_elem? xs at ≡ Some 10 → xs ≡ take at xs ++ (10 ∷ drop (suc at) xs)
+joined [] zero here = grind only (here)
+joined [] (suc at) here = grind only (here)
+joined (x ∷ xs) zero here = grind only (here)
+joined (x ∷ xs) (suc at) here = ap (λ r. x ∷ r) (joined xs at here)
+
+pub cut_at : (xs : List ℕ) (at : ℕ)
+    → get_elem? xs at ≡ Some 10
+    → ((j : ℕ) → j < at → get_elem? xs j ≢ Some 10)
+    → Cut xs (Some (take at xs)) (drop (at + 1) xs)
+cut_at xs at here seen =
+    let next : suc at ≡ at + 1 = omega in
+    (joined xs at here ∙ ap (λ n. take at xs ++ (10 ∷ drop n xs)) next, all_seen (take at xs) at (omega (length-take at xs))
+      (λ j before found. seen j before (sym (at_take xs at j before) ∙ found)))
+
+pub ruleset default_tactic = (with_elements, all_seen, framed)
+
+pub frame-impl-Frame-new-prove {𝓁} : frame-impl-Frame-new-prove-goal {𝓁}
+frame-impl-Frame-new-prove known =
+    let size = known.len-2.ensures.value in
+    let line = all_seen known.args.body known.loop-at.at (omega only (size, known.loop-at-test.is)) known.loop-at.invariant.1 in
+    subst IsFrame (sym known.push.ensures.value)
+      (framed known.args.body (omega only (known.len.ensures.value, known.if-len-ge262144.is)) line)
+
+pub frame-impl-Framer-next-returns-then-deref-eq10 {𝓁} : frame-impl-Framer-next-returns-then-deref-eq10-goal {𝓁}
+frame-impl-Framer-next-returns-then-deref-eq10 known =
+    let xs = known.fields_of-self.held in
+    let at = known.loop-at.at in
+    let here : get_elem? xs at ≡ Some 10 =
+      grind only (with_elements, known.deref.ensures.value, known.element-value.is, known.if-deref-eq10.is) in
+    let whole : length known.borrow-split_off.new ≡ at + 1 = known.split_off-rest.ensures.keeps in
+    let line : known.borrow-pop.new ≡ take at xs =
+      known.pop.ensures.rest
+      ∙ ap (λ n. take n known.borrow-split_off.new) (omega whole)
+      ∙ ap (take at) known.split_off-rest.ensures.front
+      ∙ take-take at (at + 1) xs
+      ∙ ap (λ n. take n xs) omega in
+    let cut = cut_at xs at here known.loop-at.invariant.1 in
+    let given : known.replace.result ≡ take at xs = grind only (known.replace, line) in
+    let left : known.args.self.new ≡ drop (at + 1) xs =
+      grind only (known.replace, known.end-self, known.split_off-rest.ensures.rest) in
+    (grind only (known.fields_of-self.is, cut.0, given, left), subst OneLine (sym given) cut.1)
+
+pub frame-impl-Framer-next-returns {𝓁} : frame-impl-Framer-next-returns-goal {𝓁}
+frame-impl-Framer-next-returns known =
+    let xs = known.fields_of-self.held in
+    let line = all_seen xs known.loop-at.at (omega only (known.len.ensures.value, known.loop-at-test.is)) known.loop-at.invariant.1 in
+    (grind only (known.fields_of-self.is, known.end-self), grind only (known.fields_of-self.is, line))
